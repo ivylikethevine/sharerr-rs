@@ -67,7 +67,7 @@ actionlint|1.7.12|tar.gz|https://github.com/rhysd/actionlint/releases/download/v
 # Every target installs zizmor from here, never from a Python lock: the shared
 # workflows' inline ignores hold on this version, and another can read them
 # differently (1.31.0 missed one on `on:` that 1.31.1 honours).
-zizmor|1.32.0|tar.gz|https://github.com/zizmorcore/zizmor/releases/download/v%v/zizmor-x86_64-unknown-linux-gnu.tar.gz|--version|github:zizmorcore/zizmor||bb110cc765eca9cd7efb2e284a956be5974c60027b0970f16397d86208a9957b
+zizmor|1.33.0|tar.gz|https://github.com/zizmorcore/zizmor/releases/download/v%v/zizmor-x86_64-unknown-linux-gnu.tar.gz|--version|github:zizmorcore/zizmor||d38ea7058985610f989e1798dba346962dbec479858d14306e1f2202116563ad
 # A pin, not `releases/latest`: new rules arrive as a reviewed bump instead of
 # changing what an unrelated PR's lint reports.
 hadolint|2.15.1|raw|https://github.com/hadolint/hadolint/releases/download/v%v/hadolint-linux-x86_64|--version|github:hadolint/hadolint||c7187db94eeeeca956519a6af171adc31453941a1e777961f6e680f697c8c507
@@ -91,10 +91,10 @@ typos|1.52.2|tar.gz|https://github.com/crate-ci/typos/releases/download/v%v/typo
 # fails with "expected subcommand 'llvm-cov', found argument '--version'".
 # Downstream usage in coverage.yml is unaffected either way: it always goes through
 # `cargo llvm-cov ...`, which cargo itself resolves the same correct way.
-cargo-llvm-cov|0.9.1|tar.gz|https://github.com/taiki-e/cargo-llvm-cov/releases/download/v%v/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz|llvm-cov --version|github:taiki-e/cargo-llvm-cov||b3f68e625481fed9b16444174f3fa5ebcdbde4a1878803a35eabe2dcefcdc41a
+cargo-llvm-cov|0.9.2|tar.gz|https://github.com/taiki-e/cargo-llvm-cov/releases/download/v%v/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz|llvm-cov --version|github:taiki-e/cargo-llvm-cov||1e0ed5c64f11e9217f7b9d7c776b3125eab26f27d49313919c909881a2fc7cff
 # Tags have no "v" (0.20.2); the blank tag-prefix accepts that. Like trivy, the
 # advisory database is fetched fresh on every run, whatever this pin is.
-cargo-deny|0.21.0|tar.gz|https://github.com/EmbarkStudios/cargo-deny/releases/download/%v/cargo-deny-%v-x86_64-unknown-linux-musl.tar.gz|--version|github:EmbarkStudios/cargo-deny||a2170b854ff697e79e39c4c538981c9c1bdd803addbae6719a4cb66b4585a903
+cargo-deny|0.22.0|tar.gz|https://github.com/EmbarkStudios/cargo-deny/releases/download/%v/cargo-deny-%v-x86_64-unknown-linux-musl.tar.gz|--version|github:EmbarkStudios/cargo-deny||98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786
 # A cargo subcommand plugin like cargo-llvm-cov: verify names its own
 # subcommand first. Advisory in ci.yml until a crate is published; see
 # scripts/check.sh's check_semver.
