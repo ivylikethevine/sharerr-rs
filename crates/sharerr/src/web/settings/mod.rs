@@ -1598,19 +1598,9 @@ async fn gluetun_section(
 /// on another network, and typing one is almost always a copy-paste of the
 /// `server.bind` value instead.
 fn validate_advertised_host(host: &str) -> anyhow::Result<()> {
-    // A host, not a URL: `Url::parse(&format!("http://{host}:{port}"))` accepts
-    // `https://seed.example` (host `https`, path `//seed.example`) and
-    // `seed.example/sharerr` (the port lands in the path) without complaint,
-    // and either yields a base nothing can announce to.
-    if host.contains("://") || host.contains('/') {
-        anyhow::bail!(
-            "{host:?} should be a bare host name or address — no scheme or path. Use \
-             `advertised_url` for a full URL"
-        );
-    }
-    if host.chars().any(char::is_whitespace) {
-        anyhow::bail!("{host:?} contains whitespace");
-    }
+    // The shape the resolver itself refuses, whichever source the host came from.
+    sharerr_core::endpoint::check_advertised_host(host)?;
+    // Stricter than the resolver, which brackets a bare IPv6 literal itself.
     if host.contains(':') && !(host.starts_with('[') && host.ends_with(']')) {
         anyhow::bail!(
             "{host:?} should not carry a port — the tracker port is its own setting — and an \

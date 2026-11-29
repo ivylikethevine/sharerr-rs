@@ -215,12 +215,16 @@ check_semver() {
 #
 # Each job builds in its own copy of the tree, a few GB with its target, so
 # the copies go under target/ rather than a $TMPDIR that is often RAM-backed.
+# Each copy keeps its build output inside itself: a build-dir set outside the
+# workspace (in a shared CARGO_HOME, say) is keyed by the workspace's path, so
+# every run's fresh copy would leave a few GB there that nothing removes.
 check_mutants() {
   _need cargo-mutants || return
   local rc=0 scratch="$root/target/mutants-tmp"
   mkdir -p "$scratch"
   # shellcheck disable=SC2086 # MUTANTS_ARGS is flags, word-split on purpose
-  TMPDIR="$scratch" cargo mutants ${MUTANTS_ARGS:-} || rc=$?
+  TMPDIR="$scratch" CARGO_BUILD_BUILD_DIR='{workspace-root}/target' \
+    cargo mutants ${MUTANTS_ARGS:-} || rc=$?
   # cargo-mutants exits 3 when a mutant timed out; here 3 means a skip.
   [ "$rc" -ne 3 ] || rc=1
   return "$rc"

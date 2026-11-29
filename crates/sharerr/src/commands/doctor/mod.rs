@@ -814,7 +814,7 @@ fn check_tracker(config: &Config, vault: Option<&Vault>, report: &mut Report) {
             "advertised endpoint: {}",
             sharerr_core::endpoint::base_string(&base)
         )),
-        Ok(None) if config.gluetun.control_url.is_some() => report.info(
+        Ok(None) if config.gluetun.is_active() => report.info(
             "no static advertised address — the endpoint is resolved from gluetun, \
              see the gluetun section above",
         ),

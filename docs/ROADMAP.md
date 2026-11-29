@@ -13,22 +13,33 @@ attached.
 
 ## Where it stands
 
-As of 2026-11-23, branch `dev`, at v0.2.6.
+As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
 
-- A simplification pass over `sharerr-store` is in the tree, uncommitted:
-  `is_shared` uses the info-hash indexes (checked with `EXPLAIN QUERY PLAN`),
-  an unchanged friend catalog takes no write, `touch_peer` takes the
-  `last_seen_at` its caller read, vault writes from request handlers run off
-  the runtime, `fd-lock` gave way to `std::fs::File::lock`, `Store::open`
-  takes the retention limits, and `Store::close` replaced the public `pool()`.
-  `cargo test --workspace --all-features` passes (1,782 tests); seven held-back
-  items wait under On hold (14 to 20). `url` 2.5.9 in `Cargo.lock` clears
-  RUSTSEC-2026-0592.
-- Docs corrections are in the tree, uncommitted: the deploy README's proxy
-  and header advice, the notification trigger counts, crate, client and
-  stack counts, stale module paths, the vault fixture, the blocking-egress
-  job list, the table list, `SHARERR_VERSION`, and `skip_checking`'s owning
-  doc. `scripts/check.sh --fast` passes.
+- The `sharerr-store` simplification pass and the docs corrections are
+  committed (950e3ce) and merged to `main` (#178), not yet tagged.
+  `cargo test --workspace --all-features` passed on them (1,782 tests); seven
+  held-back items wait under On hold (14 to 20). `url` 2.5.9 in `Cargo.lock`
+  clears RUSTSEC-2026-0592.
+- `sync/mod.rs` is done, in three 5a sittings of 42 or 43 mutants, each
+  about 40 minutes at `-j 2` (8CPU/15GB). Each left two survivors, killed by
+  tests in `sync/tests.rs`: the `MediaSource::Directory` test in
+  `Syncer::discover`, `SyncReport::to_summary`'s `unshared` sum and
+  `has_problems`' `failed` check, and the dry-run and sharerr-built guards
+  in `Syncer::watch` and `confirm_live`. `sync/seed.rs` is done too, in two
+  sittings of 46: a test of a friend's hybrid torrent kills the two
+  survivors in `fetch_from_friend`; the rest are equivalent or a size cap
+  (`docs/TESTING.md`). `library.rs` is done in two sittings of 41 and 42,
+  with six tests killing 11 survivors, and `tracker.rs` in one of 38, so 5a
+  is done; 5b is next. Each mutation
+  copy now builds inside itself: a build-dir outside the workspace had kept
+  2.6 GB per run, 74 GB in all.
+- Items 12 and 27 to 31 are committed on `dev` (f90fa7f). The torrent-client
+  probe reports a rejected key and an unreachable host as what they are, core
+  refuses an advertised host that is not a bare host, a disabled `[gluetun]`
+  no longer stands in for an address, Topology dials the live feed address,
+  the dashboard's next sync uses the floored interval, and `.wide .wide` is
+  gone. `scripts/check.sh fmt clippy test doc` passes (8CPU/15GB); the full
+  `scripts/check.sh` (msrv, coverage) was not run on it.
 - The public lighthouse is live at `https://lighthouse.edenlabs.dev` (its
   health route answered on 2026-11-20) and is named in `docs/LIGHTHOUSE.md`
   and the README.
@@ -40,14 +51,15 @@ As of 2026-11-23, branch `dev`, at v0.2.6.
   Neither the disk saving nor the effect on build and mutant times (5) is
   measured.
 - Open questions: who may call the local hooks (6), and the held-back
-  simplifications (10 to 20, 27 to 106, 115 to 125).
+  simplifications (10 to 20, 29 to 106, 115 to 125).
 
 ## Order of work
 
-- The items under Now: 4, which publishes outside the repo and so starts on
-  the maintainer's word, and 5 a phase at a time.
-- 6, 10 to 20, 27 to 106 and 115 to 125 once their decisions are made, 27 to
-  31 (small fixes for real misreports) first; 7 once Prowlarr allows it.
+- The items under Now: 126 before the next mutation sitting, 4, which
+  publishes outside the repo and so starts on the maintainer's word, and 5 a
+  phase at a time.
+- 6, 10 to 20, 29 to 106 and 115 to 125 once their decisions are made; 7
+  once Prowlarr allows it.
 - The items under Later are not scheduled.
 
 ## Now
@@ -68,8 +80,10 @@ As of 2026-11-23, branch `dev`, at v0.2.6.
    `docs/TESTING.md` and kills only the ones whose behaviour matters;
    `MUTANTS_ARGS` takes `-p` for a crate, `--file` for a file, and `--iterate`
    to re-test only the last run's survivors after adding tests.
-   - 5a. Sync, 340 (4 sittings): `sync/mod.rs` (128), `sync/seed.rs` (92),
-     `library.rs` (83), `tracker.rs` (37).
+   - 5a. Sync, done in eight sittings: `sync/mod.rs` (128), `sync/seed.rs`
+     (92), `library.rs` (83), `tracker.rs` (38). On
+     8CPU/15GB at `-j 2` a mutant here costs about 56 seconds, against a
+     109-second suite, so an hour covers about 60.
    - 5b. Items and settings, 350 (4): `web/items/mod.rs` (164),
      `web/settings/mod.rs` (134), `web/config_io/mod.rs` (52).
    - 5c. Friends, 415 (5): `web/topology/mod.rs` (203), `web/peers.rs` (121),
@@ -81,6 +95,25 @@ As of 2026-11-23, branch `dev`, at v0.2.6.
      `state.rs` (82), `commands/preview.rs` (71), `notify.rs` (61),
      `commands/serve.rs` (54), `metrics.rs` (43), `gluetun.rs` (33).
    - 5f. The rest, 283 (3): the 21 files under 35 mutants each.
+
+For running 5's sittings:
+
+126. **Mutation runs start without an approval prompt.** Small. A sitting runs
+     outside the agent sandbox, which refuses some loopback connections the
+     wiremock tests need, so each launch waits on a permission prompt and an
+     unattended sitting stalls there. An allow rule in `.claude/settings.json`
+     for `scripts/check.sh mutants`, or a `scripts/scratch/` wrapper taking
+     the cargo-mutants arguments if the rule cannot match a leading
+     `MUTANTS_ARGS=`, lets one start unattended.
+
+Test hygiene:
+
+127. **Sync tests write their stand-in media inside their temp dir.** Small.
+     Four tests in `sync/tests.rs` pass `h.library.root.parent()` to
+     `a_real_torrent`, which is `$TMPDIR` itself, so `theirs.mkv`,
+     `elsewhere.mkv` and `season-pack.mkv` are left there after every run,
+     and two tests running at once share one path. A directory the harness
+     owns (beside the library, inside its `TempDir`) removes both.
 
 ## On hold
 
@@ -100,7 +133,7 @@ As of 2026-11-23, branch `dev`, at v0.2.6.
    key, needs Prowlarr to accept a custom base URL for Cardigann indexers. That
    doc says why.
 
-Four simplifications held back from the repo-wide pass, since each changes
+Three simplifications held back from the repo-wide pass, since each changes
 behaviour; each waits on a decision.
 
 10. **Cache the notify webhook and heartbeat URLs** (`notify.rs`'s
@@ -109,8 +142,9 @@ behaviour; each waits on a decision.
     process would then take a restart to apply.
 11. **A `light-dark()` palette** in `web/assets/style.css`. Removes about 60
     lines and narrows browser support to May 2024 and later.
-12. **Drop `.wide .wide`** in `style.css`. Inert, but its comment defends it as
-    documentation.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 13. **Dispatch `preview` and `openapi` before the config loads** in
     `main.rs`. Drops the error log on a bad config.
 
@@ -164,25 +198,12 @@ marks the ones whose fix does.
 
 ### Closer to bugs
 
-27. **Classify the client probe's `version()` errors.** TBD. Changes
-    behaviour. With qBittorrent the probe never reports a rejected key or a
-    dead host: `login()` does nothing there and every `version()` error reads
-    as `Failed` (two `checks.rs` tests pin it). Dropping `login` also stops
-    Transmission and rTorrent sending `version` twice.
-28. **Validate the advertised host in core.** TBD. Changes behaviour. A host
-    from the toml, an env var or an import skips the settings form's check,
-    so `https://x` or `x/path` builds broken announce URLs while doctor says
-    ok; `advertised_base` (`sharerr-core/src/endpoint.rs`) would check it.
-29. **One gluetun "active" test.** TBD. Changes behaviour. With `[gluetun]`
-    configured but disabled, doctor and Topology say the endpoint comes from
-    gluetun while no poller runs; `is_active` everywhere, `GluetunTarget` in
-    core.
-30. **Topology dials the public feed address.** TBD. Changes behaviour. Its
-    feed check ignores `ServeState::public_base_url`, so under gluetun it
-    dials localhost (`web/topology/mod.rs`).
-31. **`Config::sync_every` returns the floored interval.** TBD. Changes
-    behaviour. The dashboard's next-sync estimate uses the interval before
-    its floor (`web/mod.rs`).
+29. **`GluetunTarget` in core.** TBD. Doctor, Topology and `sharerr sync`
+    now share `GluetunConfig::is_active`; what is left of this item is
+    moving the target enum beside it.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 32. **Lighthouse decoys shaped like real records.** TBD. Changes behaviour. A
     decoy carries one bare `ip:port`, a real record two or three `http://`
     endpoints, which tells them apart; the lighthouse crate would own the

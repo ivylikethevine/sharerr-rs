@@ -639,11 +639,13 @@ pub fn resolve_torrent_credential(
     Ok(TorrentCredential::choose(api_key, password))
 }
 
-/// Sign in to the configured torrent client and read its version.
+/// Read the configured torrent client's version, which proves both that it
+/// answers and that it accepts the credential.
 ///
-/// The login is explicit rather than left to the first real call, because "reached
-/// it but the password is wrong" and "could not reach it" have different fixes and
-/// an implicit login reports them identically.
+/// The error is sorted three ways, because "reached it but the credential is
+/// wrong" and "could not reach it" have different fixes. No separate `login()`
+/// first: qBittorrent's does nothing, Transmission's and rTorrent's are a
+/// `version()` call themselves, and Deluge signs in on the first refused call.
 ///
 /// Which client this talks to is a configuration choice, and the caller passes the
 /// already-resolved backend rather than guessing from the URL — two clients can
@@ -665,22 +667,14 @@ pub async fn check_qbit(
         Err(reason) => return QbitOutcome::BadUrl(reason),
     };
 
-    if let Err(err) = client.login().await {
-        return if err.is_auth_failure() {
-            QbitOutcome::AuthRejected
-        } else if err.is_unreachable() {
-            QbitOutcome::Unreachable(error_chain(&err))
-        } else {
-            QbitOutcome::Failed(error_chain(&err))
-        };
-    }
-
     match client.version().await {
         Ok(version) => QbitOutcome::Ready {
             version,
             kind: client.kind(),
             client,
         },
+        Err(err) if err.is_auth_failure() => QbitOutcome::AuthRejected,
+        Err(err) if err.is_unreachable() => QbitOutcome::Unreachable(error_chain(&err)),
         Err(err) => QbitOutcome::Failed(error_chain(&err)),
     }
 }
@@ -1268,18 +1262,10 @@ mod tests {
         }
     }
 
-    /// BUG (pre-existing, not fixed here): `check_qbit` only classifies
-    /// `login()`'s error into `AuthRejected`/`Unreachable`/`Failed` — the
-    /// `version()` call right after it maps *any* error to `Failed`
-    /// unconditionally. For qBittorrent, whose `login()` is a no-op that always
-    /// returns `Ok(())` (auth is a per-request bearer token, no handshake),
-    /// that means a rejected key here can never come back as `AuthRejected`
-    /// despite the enum existing specifically to distinguish that from a
-    /// generic failure. This test pins the actual (degraded) behavior; if
-    /// `check_qbit` starts classifying the `version()` error the same way as
-    /// `login()`'s, this should be updated to expect `AuthRejected`.
+    /// qBittorrent has no sign-in step (the key rides on every request), so
+    /// the version call is where a rejected key shows.
     #[tokio::test]
-    async fn check_qbit_reports_a_rejected_key_as_a_generic_failure_not_auth_rejected() {
+    async fn check_qbit_reports_a_rejected_key_as_auth_rejected() {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/api/v2/app/version"))
@@ -1298,13 +1284,11 @@ mod tests {
         )
         .await;
 
-        assert!(matches!(outcome, QbitOutcome::Failed(_)), "{outcome:?}");
+        assert!(matches!(outcome, QbitOutcome::AuthRejected), "{outcome:?}");
     }
 
-    /// Same gap as above, for an unreachable host: see the BUG note on
-    /// `check_qbit_reports_a_rejected_key_as_a_generic_failure_not_auth_rejected`.
     #[tokio::test]
-    async fn check_qbit_reports_an_unreachable_client_as_a_generic_failure_not_unreachable() {
+    async fn check_qbit_reports_an_unreachable_client_as_unreachable() {
         let url = sharerr_testkit::net::closed_url();
 
         let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
@@ -1312,7 +1296,10 @@ mod tests {
         ))));
         let outcome = check_qbit(TorrentBackend::Qbittorrent, &url, None, credential).await;
 
-        assert!(matches!(outcome, QbitOutcome::Failed(_)), "{outcome:?}");
+        assert!(
+            matches!(outcome, QbitOutcome::Unreachable(_)),
+            "{outcome:?}"
+        );
     }
 
     /// An address that cannot be dialled at all is "unusable", not

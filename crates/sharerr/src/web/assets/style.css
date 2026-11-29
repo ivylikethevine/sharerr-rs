@@ -869,15 +869,10 @@ svg text { font-family: inherit; }
    labels whenever there is a heading. On the panel alone, the <h2> and its
    underline stayed behind in the narrow column while the thing they named
    started ~340px further left. A block with no heading — the topology
-   diagram — can still carry `.wide` directly. */
+   diagram — can still carry `.wide` directly. Only on a child of `main`:
+   inside another grid (`.facts`, `.stat-grid`) the unknown line name would
+   add implicit tracks. */
 .wide { grid-column: wide; }
-
-/* A second breakout inside the first is inert on its own: a nested `.wide` is
-   not a grid item of `main`, so `grid-column` does not apply to it and it fills
-   its parent like any other block. Kept as an explicit rule because the markup
-   contract is worth stating — a `.panel.wide` left inside a new wrapper
-   degrades to an ordinary panel rather than breaking the page. */
-.wide .wide { grid-column: auto; }
 
 /* A wide section opens like an <h2> does. Needed explicitly because the
    heading is now the section's first child, so its own top margin is zeroed. */

@@ -807,6 +807,30 @@ mod tests {
         );
     }
 
+    /// The attribution carries the friend's `last_seen_at` as stored, which
+    /// is what `touch_peer` throttles on and tells a first contact by.
+    #[tokio::test]
+    async fn attribution_carries_the_peers_last_seen_time() {
+        let store = Store::open_in_memory().await.unwrap();
+        let sam = store
+            .create_peer("Sam", &SecretString::from("sam-key"), PeerScope::All)
+            .await
+            .unwrap();
+        store.touch_peer(sam.id, None).await.unwrap();
+        let seen = store
+            .peer_by_key_hash(&sam.key_hash)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_seen_at;
+        assert!(seen.is_some());
+
+        let auth = authenticate_token(&store, Some("s3cret"), None, Some(&sam.key_hash))
+            .await
+            .unwrap();
+        assert_eq!(auth.last_seen_at, seen);
+    }
+
     /// The other half of attribution: once `authenticate_token` names a
     /// peer, a real client address must land in peer endpoint memory as a
     /// first-hand [`ObservedVia::Direct`] sighting of their
@@ -1233,6 +1257,7 @@ mod tests {
             let (status, body) = get(&state, &format!("/scrape?info_hash={hash}")).await;
             assert_eq!(status, StatusCode::OK);
             assert!(!body.contains("failure reason"), "{body}");
+            assert!(!body.contains("complete"), "no counts for it: {body}");
         });
     }
 
@@ -1256,6 +1281,14 @@ mod tests {
             let (status, body) = get(&state, &format!("/scrape?info_hash={hash_query}")).await;
             assert_eq!(status, StatusCode::OK);
             assert!(!body.contains("failure reason"), "{body}");
+            assert!(body.contains("8:completei0e"), "its counts: {body}");
+
+            // The tokened route answers the same, for a client whose announce
+            // URL carries the token.
+            let (status, body) =
+                get(&state, &format!("/scrape/anytoken?info_hash={hash_query}")).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains("8:completei0e"), "its counts: {body}");
         });
     }
 

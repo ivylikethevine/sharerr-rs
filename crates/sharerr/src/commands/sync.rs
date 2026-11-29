@@ -14,7 +14,12 @@ pub async fn run(config: &Config, dry_run: bool) -> Result<()> {
     // One-shot resolve from the same source of truth `serve`'s poller uses, so a
     // manual sync inside a gluetun namespace builds torrents that announce to
     // the live forwarded port rather than yesterday's.
-    if let Some(control) = &config.gluetun.control_url {
+    if let Some(control) = config
+        .gluetun
+        .control_url
+        .as_ref()
+        .filter(|_| config.gluetun.is_active())
+    {
         let api_key = gluetun_api_key(config).await;
         match crate::gluetun::GluetunClient::new(control, api_key) {
             // No prior observation exists in a one-shot run, so there is no

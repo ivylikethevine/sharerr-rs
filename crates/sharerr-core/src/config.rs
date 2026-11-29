@@ -461,9 +461,12 @@ impl Config {
         self.data_dir.join("torrents")
     }
 
-    /// Seconds between periodic syncs, or `None` while periodic sync is off.
+    /// Seconds between periodic syncs, with the loop's floor applied, or
+    /// `None` while periodic sync is off.
     pub fn sync_every(&self) -> Option<u64> {
-        self.sync.enabled.then_some(self.sync.interval_secs)
+        self.sync
+            .enabled
+            .then(|| self.sync.effective_interval_secs())
     }
 
     /// Take the pending `[[peers]]` bootstrap block, leaving `Config::peers`
@@ -2369,6 +2372,25 @@ mod tests {
             SyncConfig::MIN_INTERVAL_SECS
         );
         assert_eq!(sync(900).effective_interval_secs(), 900);
+    }
+
+    /// The dashboard's next-sync estimate reads this, so it must be the
+    /// interval the loop actually runs at, not the one typed.
+    #[test]
+    fn sync_every_is_the_floored_interval_and_none_while_off() {
+        let config = |enabled, interval_secs| Config {
+            sync: SyncConfig {
+                enabled,
+                interval_secs,
+            },
+            ..Config::default()
+        };
+        assert_eq!(
+            config(true, 5).sync_every(),
+            Some(SyncConfig::MIN_INTERVAL_SECS)
+        );
+        assert_eq!(config(true, 900).sync_every(), Some(900));
+        assert_eq!(config(false, 900).sync_every(), None);
     }
 
     #[test]

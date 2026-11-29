@@ -501,6 +501,25 @@ fn no_static_address_but_a_gluetun_control_url_is_only_informational() {
     assert_eq!(report.failures, 0);
 }
 
+/// A gluetun section that is turned off resolves nothing, so it must not
+/// excuse a missing static address.
+#[test]
+fn a_disabled_gluetun_section_does_not_excuse_a_missing_address() {
+    let config = Config {
+        gluetun: sharerr_core::config::GluetunConfig {
+            enabled: false,
+            control_url: Some(Url::parse("http://127.0.0.1:8000").unwrap()),
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+    let mut report = Report::default();
+
+    check_tracker(&config, None, &mut report);
+
+    assert_eq!(report.failures, 1);
+}
+
 #[test]
 fn a_configured_advertised_host_is_reported_ok() {
     let config = Config {
