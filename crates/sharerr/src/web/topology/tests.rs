@@ -910,7 +910,7 @@ async fn swarm_rows_caps_a_long_peer_list_and_counts_the_rest() {
     clippy::result_large_err,
     reason = "figment::Error, from Jail::expect_with"
 )]
-fn client_node_reports_no_credential_then_failed_once_one_is_stored() {
+fn client_node_reports_no_credential_then_unreachable_once_one_is_stored() {
     figment::Jail::expect_with(|jail| {
         jail.set_env("SHARERR_MASTER_KEY", "a-master-key");
         let data_dir = jail.directory().to_path_buf();
@@ -948,17 +948,12 @@ fn client_node_reports_no_credential_then_failed_once_one_is_stored() {
                 )
                 .unwrap();
 
-            // qBittorrent's `login()` is a no-op (API-key auth needs no
-            // handshake), so an unreachable
-            // qBittorrent surfaces once `version()` itself fails, which
-            // `check_qbit` reports as `Failed` rather than `Unreachable`
-            // or `AuthRejected` — those two arms are only reachable
-            // through Transmission/rTorrent's real login dial.
+            // With a key stored, the closed port shows as what it is.
             let secret = crate::web::diagnostics::secret_reader(state.serve.open_vault().await);
             let (_, lines, status, check) = client_node(&config, &state, &secret, &[]).await;
             assert_eq!(status, NodeStatus::Error);
             assert!(check.is_none());
-            assert!(lines.iter().any(|l| l.text.contains("Failed")), "{lines:?}");
+            assert!(lines.iter().any(|l| l.text == "Unreachable"), "{lines:?}");
         });
         Ok(())
     });
@@ -1187,8 +1182,9 @@ async fn client_node_reconciles_a_reachable_client_against_the_store() {
 // ------------------------------------------ instance_lines (reachability)
 
 /// With `[checks] reachability` on, both the tracker and the feed are
-/// dialled: a listener that answers is "reachable", one that refuses is
-/// "unconfirmed", and a refusal downgrades Ok to Warn rather than Error.
+/// dialled, the feed at the same live address the tracker advertises (under
+/// gluetun the static config would only give localhost). A listener that
+/// answers is "reachable".
 #[tokio::test]
 async fn instance_lines_dials_the_tracker_and_the_feed_when_reachability_is_on() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1202,8 +1198,8 @@ async fn instance_lines_dials_the_tracker_and_the_feed_when_reachability_is_on()
     let state = web_state(serve);
     let config = Config {
         checks: sharerr_core::config::ChecksConfig { reachability: true },
-        // The feed is dialled at `public_base_url`, which falls back to
-        // the bind port when nothing is advertised statically.
+        // A static fallback that refuses, so a feed check that ignored the
+        // live address would read "unconfirmed".
         server: sharerr_core::config::ServerConfig {
             bind: format!("127.0.0.1:{closed}").parse().unwrap(),
             ..Default::default()
@@ -1213,17 +1209,65 @@ async fn instance_lines_dials_the_tracker_and_the_feed_when_reachability_is_on()
 
     let (lines, status) = instance_lines(&config, &state).await;
 
+    assert_eq!(status, NodeStatus::Ok, "{lines:?}");
+    for tag in ["tracker", "feed"] {
+        assert!(
+            lines.iter().any(|l| l.tag == tag && l.text == "reachable"),
+            "{tag}: {lines:?}"
+        );
+    }
+}
+
+/// A refused dial downgrades Ok to Warn rather than Error.
+#[tokio::test]
+async fn instance_lines_reads_a_refused_dial_as_unconfirmed() {
+    let closed = sharerr_testkit::net::closed_port();
+
+    let (_dir, serve) = crate::state::fixtures::unconfigured();
+    serve
+        .endpoint()
+        .observe(format!("http://127.0.0.1:{closed}").parse().unwrap());
+    let state = web_state(serve);
+    let config = Config {
+        checks: sharerr_core::config::ChecksConfig { reachability: true },
+        ..Config::default()
+    };
+
+    let (lines, status) = instance_lines(&config, &state).await;
+
     assert_eq!(status, NodeStatus::Warn, "{lines:?}");
+    for tag in ["tracker", "feed"] {
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.tag == tag && l.text == "unconfirmed (refused)"),
+            "{tag}: {lines:?}"
+        );
+    }
+}
+
+/// A gluetun section that is turned off runs no poller, so a missing
+/// address is not "waiting on gluetun".
+#[tokio::test]
+async fn instance_lines_does_not_wait_on_a_disabled_gluetun() {
+    let (_dir, serve) = crate::state::fixtures::unconfigured();
+    let state = web_state(serve);
+    let config = Config {
+        gluetun: sharerr_core::config::GluetunConfig {
+            enabled: false,
+            control_url: Some("http://127.0.0.1:8000".parse().unwrap()),
+            ..Default::default()
+        },
+        ..Config::default()
+    };
+
+    let (lines, status) = instance_lines(&config, &state).await;
+
+    assert_eq!(status, NodeStatus::Error, "{lines:?}");
     assert!(
         lines
             .iter()
-            .any(|l| l.tag == "tracker" && l.text == "reachable"),
-        "{lines:?}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.tag == "feed" && l.text == "unconfirmed (refused)"),
+            .any(|l| l.tag == "address" && l.text == "Not advertised yet"),
         "{lines:?}"
     );
 }

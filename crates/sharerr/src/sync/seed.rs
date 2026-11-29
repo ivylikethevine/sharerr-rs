@@ -2380,6 +2380,52 @@ mod tests {
         );
     }
 
+    /// A friend's hybrid torrent is joined on a client that reports a hybrid
+    /// by its v1 hash, as qBittorrent does.
+    #[tokio::test]
+    async fn a_friends_hybrid_torrent_is_joined_on_a_client_that_takes_hybrids() {
+        let case = friend_case(b"pretend media bytes");
+        let theirs = TorrentFactory
+            .create(&TorrentRequest {
+                path: &case.media,
+                announce: &announce_at("http://friend.example/announce/our-token"),
+                media: None,
+                private: false,
+                hybrid: true,
+            })
+            .unwrap();
+        let server = serve(theirs.data.clone()).await;
+        let client = Arc::new(StubClient::default());
+        let seeder = seeder(client.clone(), case.torrent_dir.clone());
+        let matches = [(
+            7,
+            entry(
+                &theirs.info_hash,
+                format!("{}/torrents/{}.torrent", server.uri(), theirs.info_hash),
+            ),
+        )];
+
+        let outcome = seeder
+            .seed(
+                &case.paths,
+                &case.announce,
+                &[],
+                None,
+                None,
+                FriendTorrents {
+                    matches: &matches,
+                    joined: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        assert!(
+            matches!(&outcome, SeedOutcome::Joined { info_hash, .. } if *info_hash == theirs.info_hash),
+            "{outcome:?}"
+        );
+    }
+
     /// Each reason a friend's torrent cannot seed this file falls back to a
     /// build of our own, never fails the item.
     #[tokio::test]

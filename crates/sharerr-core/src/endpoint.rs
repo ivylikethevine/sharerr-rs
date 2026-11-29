@@ -42,6 +42,34 @@ pub enum EndpointError {
         #[source]
         source: url::ParseError,
     },
+    #[error("advertised host {host:?} {reason}")]
+    NotAHost { host: String, reason: &'static str },
+}
+
+/// Refuse a `tracker.advertised_host` that is not a bare host.
+///
+/// `Url::parse(&format!("http://{host}:{port}"))` accepts `https://x` (host
+/// `https`, path `//x`) and `x/path` (the port lands in the path) without
+/// complaint, and either builds announce URLs nothing can reach. A bare IPv6
+/// literal is fine: [`advertised_base`] brackets it.
+pub fn check_advertised_host(host: &str) -> Result<(), EndpointError> {
+    let reason = if host.contains("://") || host.contains('/') {
+        "should be a bare host name or address — no scheme or path. Use `advertised_url` \
+         for a full URL"
+    } else if host.chars().any(char::is_whitespace) {
+        "contains whitespace"
+    } else if host.contains(':')
+        && !(host.starts_with('[') && host.ends_with(']'))
+        && host.parse::<Ipv6Addr>().is_err()
+    {
+        "should not carry a port — the tracker port is its own setting"
+    } else {
+        return Ok(());
+    };
+    Err(EndpointError::NotAHost {
+        host: host.to_owned(),
+        reason,
+    })
 }
 
 /// The configured base URL friends reach this instance on, or `None` when the
@@ -62,6 +90,7 @@ pub fn advertised_base(
     let Some(host) = tracker.advertised_host.as_deref() else {
         return Ok(None);
     };
+    check_advertised_host(host)?;
     let port = tracker.port.unwrap_or(server_port);
     let host = bracket_ipv6(host);
 
@@ -353,6 +382,35 @@ mod tests {
             "https://proxy.example/sharerr/announce",
             "Url::join would have replaced the prefix; this must append"
         );
+    }
+
+    /// A host from the toml, an env var or an import skips the settings form,
+    /// so the resolver itself refuses what would build a broken announce URL.
+    #[test]
+    fn a_host_that_is_not_a_bare_host_is_refused() {
+        for bad in [
+            "https://seed.example",
+            "seed.example/sharerr",
+            "seed example",
+            "seed.example:9000",
+        ] {
+            let err = advertised_base(&tracker(Some(bad), None, None), 8477).unwrap_err();
+            assert!(
+                matches!(err, EndpointError::NotAHost { .. }),
+                "{bad}: {err}"
+            );
+        }
+        for good in [
+            "seed.example",
+            "203.0.113.9",
+            "2001:db8::1",
+            "[2001:db8::1]",
+        ] {
+            assert!(
+                advertised_base(&tracker(Some(good), None, None), 8477).is_ok(),
+                "{good}"
+            );
+        }
     }
 
     #[test]

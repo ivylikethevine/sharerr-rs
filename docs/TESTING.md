@@ -284,6 +284,41 @@ Survivors left on purpose after each crate's last run, at `-j 4`
   no step), and `<` to `<=` on the session, pending-sign-in and throttle
   expiry comparisons (one instant at the boundary). Left: the
   `SESSION_TTL` and `PENDING_TTL` constants.
+- **`sharerr`, `sync/mod.rs`, shard 1/3** (lines 442 to 807,
+  `upload_cap_now` to `watch`; shards count from 0): 43 mutants in 43
+  minutes at `-j 2` (8CPU/15GB), about 56 seconds each against a 109-second
+  baseline suite; 34 caught, 7 unviable, none left.
+- **`sharerr`, `sync/mod.rs`, shard 0/3** (the top of the file to
+  `upload_cap_now`): 43 mutants in 42 minutes at `-j 2` (8CPU/15GB) against
+  a 110-second baseline suite; 35 caught, 6 unviable, none left.
+- **`sharerr`, `sync/mod.rs`, shard 2/3** (`watch` to the end of the file):
+  42 mutants in 39 minutes at `-j 2` (8CPU/15GB) against a 109-second
+  baseline suite; 31 caught, 9 unviable, none left.
+- **`sharerr`, `sync/seed.rs`, shard 0/2**: 46 mutants in 39 minutes at
+  `-j 2` (8CPU/15GB) against a 110-second baseline suite; 27 caught, 14
+  unviable, 3 left. Equivalent: `from_cache` to `false` in `Seeder::adopt`'s
+  `Retargeted::Current` guard (a current cached file is verified and written
+  back unchanged). Left: the two `*` in `MAX_FRIEND_TORRENT_BYTES`, since a
+  test above a 1 MiB cap needs a friend's `.torrent` of that size.
+- **`sharerr`, `sync/seed.rs`, shard 1/2**: 46 mutants in 52 minutes at
+  `-j 2` (8CPU/15GB) against a 122-second baseline suite; 44 caught, 1
+  unviable, 1 left. Equivalent: `>` to `>=` in `with_upstream` (a single
+  tier then also goes out as a one-tier `announce-list` naming the same URL,
+  which BEP 12 reads the same).
+- **`sharerr`, `library.rs`, shard 0/2**: 42 mutants in 47 minutes at
+  `-j 2` (8CPU/15GB) against a 109-second baseline suite; 30 caught, 5 left.
+  Equivalent: `walk`'s `depth > 0` guard to `true` and `>` to `>=` (`scan`
+  lists the root before `walk` does, so a root `walk` cannot list is a race).
+  Left: the `+=` on a directory entry that fails to read (no test can make
+  `ReadDir` yield an error) and the `NotFound` guard to `false` on an entry's
+  stat (a file deleted between listing and stat).
+- **`sharerr`, `library.rs`, shard 1/2**: 41 mutants in 46 minutes at
+  `-j 2` (8CPU/15GB) against a 110-second baseline suite; 32 caught, 2
+  unviable, 3 left. Equivalent: the three mutants of `scan_all`'s
+  `skipped > 0`, which only decides whether to log a warning.
+- **`sharerr`, `tracker.rs`**: 38 mutants in 39 minutes at `-j 2`
+  (8CPU/15GB) against a 109-second baseline suite; 30 caught, 5 unviable,
+  none left.
 
 ## Benchmarks and fuzzing
 

@@ -606,6 +606,49 @@ mod tests {
         assert_eq!(outcome.skipped, 1);
     }
 
+    /// An album directory with no artist directory above it is still a
+    /// release: only the artist is unknown.
+    #[test]
+    fn music_one_level_down_has_an_album_and_an_unknown_artist() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("Salt Orchard/03 - Tidewrack.flac"), 16);
+
+        let outcome = scan(&library(root, LibraryKind::Music)).unwrap();
+        assert_eq!(
+            outcome.items[0].spec,
+            MediaSpec::Track {
+                artist: "Unknown Artist".to_owned(),
+                album: "Salt Orchard".to_owned(),
+                track: Some(3),
+            }
+        );
+    }
+
+    /// A release token with a group suffix (`x264-GROUP`) still ends the title.
+    #[test]
+    fn a_release_token_with_a_group_suffix_ends_the_title() {
+        assert_eq!(display_title("Film.Title.x264-GROUP"), "Film Title");
+    }
+
+    /// The merged outcome counts every library's skipped files.
+    #[test]
+    fn a_multi_library_scan_adds_up_the_skipped_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("films/Ash.Verge.2021.mkv"), 16);
+        touch(&root.join("films/1080p.x264.mkv"), 16);
+        touch(&root.join("shows/Not.An.Episode.mkv"), 16);
+
+        let scanner = DirectoryScanner::new(vec![
+            library(&root.join("films"), LibraryKind::Movie),
+            library(&root.join("shows"), LibraryKind::Tv),
+        ]);
+        let merged = scanner.scan_all().unwrap();
+        assert_eq!(merged.items.len(), 1);
+        assert_eq!(merged.skipped, 2);
+    }
+
     #[test]
     fn books_read_the_author_from_the_parent_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -802,6 +845,70 @@ mod tests {
 
         let outcome = scan(&library(root, LibraryKind::Movie)).unwrap();
         assert_eq!(outcome.items.len(), 1, "only the shallow file is shared");
+        assert_eq!(outcome.incomplete, 1);
+    }
+
+    /// A file exactly [`MAX_DEPTH`] directories down is still walked: the
+    /// limit cuts what is past it, not what is at it.
+    #[test]
+    fn a_walk_exactly_at_the_limit_is_complete() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+
+        let mut deep = root.to_path_buf();
+        for level in 0..MAX_DEPTH {
+            deep.push(format!("level{level}"));
+        }
+        touch(&deep.join("Buried.Deep.2020.mkv"), 16);
+
+        let outcome = scan(&library(root, LibraryKind::Movie)).unwrap();
+        assert_eq!(outcome.items.len(), 1);
+        assert_eq!(outcome.incomplete, 0);
+    }
+
+    /// A root that cannot be stat'ed for want of permission is unreadable,
+    /// not missing: it is there, and saying otherwise sends the operator
+    /// looking for the wrong fault.
+    #[test]
+    #[cfg(unix)]
+    fn a_root_behind_an_unsearchable_directory_is_unreadable_not_missing() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fence = dir.path().join("fence");
+        let root = fence.join("library");
+        touch(&root.join("Ash.Verge.2021.mkv"), 16);
+        fs::set_permissions(&fence, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let outcome = scan(&library(&root, LibraryKind::Movie));
+        fs::set_permissions(&fence, fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(
+            matches!(outcome, Err(ScanError::Unreadable { .. })),
+            "{outcome:?}"
+        );
+    }
+
+    /// A subdirectory that lists but cannot be searched yields names it cannot
+    /// stat: each is left out and marks the scan incomplete, so it is never
+    /// withdrawn.
+    #[test]
+    #[cfg(unix)]
+    fn an_entry_that_cannot_be_stat_ed_marks_the_scan_incomplete() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&root.join("Ash.Verge.2021.mkv"), 16);
+        let listable = root.join("listable");
+        touch(&listable.join("Copper.Vale.2001.mkv"), 16);
+        fs::set_permissions(&listable, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let outcome = scan(&library(root, LibraryKind::Movie));
+        fs::set_permissions(&listable, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let outcome = outcome.unwrap();
+        assert_eq!(outcome.items.len(), 1, "the stat-able file must be shared");
         assert_eq!(outcome.incomplete, 1);
     }
 

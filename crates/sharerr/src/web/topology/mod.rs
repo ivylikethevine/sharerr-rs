@@ -440,7 +440,7 @@ async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, No
                 NodeStatus::Ok
             }
         }
-        None if config.gluetun.control_url.is_some() => {
+        None if config.gluetun.is_active() => {
             lines.push(line("address", "Waiting on gluetun"));
             NodeStatus::Unknown
         }
@@ -465,7 +465,9 @@ async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, No
     let mut status = status;
     if config.checks.reachability {
         let tracker = state.serve.endpoint().current();
-        let feed = url::Url::parse(&config.public_base_url()).ok();
+        // The live address, as the feed's own links use: under gluetun the
+        // static config resolves to localhost.
+        let feed = url::Url::parse(&state.serve.public_base_url().await).ok();
 
         // Two dials, each bounded by its own timeout — made together so a
         // silent drop on one does not delay the other.

@@ -919,6 +919,54 @@ async fn an_unstamped_row_is_stamped_rather_than_reported() {
     assert_eq!(store.file_stamps().await.unwrap().len(), 2);
 }
 
+/// A dry run leaves an unstamped row unstamped: it writes nothing.
+#[tokio::test]
+async fn a_dry_run_does_not_stamp_an_unstamped_row() {
+    let h = tagged_harness().await;
+    h.syncer.run(false).await.unwrap();
+    let store = h.syncer.store();
+    for item in store.all_items().await.unwrap() {
+        store
+            .set_file_stamp(item.source, item.file_id, None)
+            .await
+            .unwrap();
+    }
+
+    let report = h.syncer.run(true).await.unwrap();
+    assert!(report.changed.is_empty(), "{report:?}");
+    assert!(store.file_stamps().await.unwrap().is_empty());
+}
+
+/// Only an adopted torrent has trackers of its own to recover; one sharerr
+/// built with no origin row keeps none, even when the client would export a
+/// copy announcing elsewhere.
+#[tokio::test]
+async fn a_torrent_sharerr_built_records_no_recovered_trackers() {
+    let h = tagged_harness().await;
+    h.syncer.run(false).await.unwrap();
+    let elsewhere = a_real_torrent(h.library.root.parent().unwrap(), "elsewhere.mkv");
+    for torrent in &mut h.qbit.state.lock().unwrap().torrents {
+        torrent.data.clone_from(&elsewhere);
+    }
+    let store = h.syncer.store();
+    let items = store.all_items().await.unwrap();
+    for item in &items {
+        store
+            .set_item_origin(item.source, item.file_id, None)
+            .await
+            .unwrap();
+    }
+
+    h.syncer.run(false).await.unwrap();
+    for item in &items {
+        assert_eq!(
+            store.item_origin(item.source, item.file_id).await.unwrap(),
+            None,
+            "{item:?}"
+        );
+    }
+}
+
 /// Automatic Torrent Management is what would relocate the file. It must be off on
 /// every single add, and the save path must be the qbit view of where the file is.
 #[tokio::test]
@@ -2038,6 +2086,10 @@ async fn an_incomplete_directory_scan_shares_but_never_withdraws() {
     let report = report.unwrap();
 
     assert_eq!(report.sources_failed, 0, "an incomplete scan still answers");
+    assert!(
+        report.library_unreadable.is_some(),
+        "an incomplete directory scan is reported as an unreadable library"
+    );
     assert_eq!(
         report.unshared, 0,
         "a file behind an unreadable directory must not be withdrawn"
@@ -2068,6 +2120,10 @@ async fn an_unscannable_directory_never_causes_withdrawals() {
 
     let report = h.syncer.run(false).await.unwrap();
     assert_eq!(report.sources_failed, 1);
+    assert!(
+        report.library_unreadable.is_some(),
+        "a directory that cannot be scanned is reported as an unreadable library"
+    );
     assert_eq!(report.unshared, 0, "a silent source must not withdraw");
     assert!(h.qbit.snapshot().removed.is_empty());
 
@@ -2149,6 +2205,10 @@ async fn one_broken_arr_app_does_not_stop_the_other() {
     assert!(
         report.has_problems(),
         "a broken app must still surface as a problem"
+    );
+    assert_eq!(
+        report.library_unreadable, None,
+        "a broken *arr app is not an unreadable library"
     );
 }
 
@@ -2532,6 +2592,25 @@ fn a_report_with_a_failed_source_flags_problems_and_says_so() {
     assert!(report.has_problems());
     let text = report.to_string();
     assert!(text.contains("1 source(s) could not be scanned"), "{text}");
+}
+
+#[test]
+fn a_report_with_a_failed_item_flags_problems() {
+    let report = SyncReport {
+        failed: 1,
+        ..SyncReport::default()
+    };
+    assert!(report.has_problems());
+}
+
+#[test]
+fn the_run_summary_counts_ended_shares_as_unshared() {
+    let report = SyncReport {
+        unshared: 2,
+        ended: 3,
+        ..SyncReport::default()
+    };
+    assert_eq!(report.to_summary().unshared, 5);
 }
 
 #[tokio::test]

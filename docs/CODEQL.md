@@ -13,6 +13,7 @@ and out of scope for a security report is in [`SECURITY.md`](SECURITY.md).
 - [Path injection on the config path](#path-injection-on-the-config-path)
 - [Cleartext logging of vault key names](#cleartext-logging-of-vault-key-names)
 - [Insecure cookie on the session cookie](#insecure-cookie-on-the-session-cookie)
+- [Unsafe deserialization in the *arr webhook](#unsafe-deserialization-in-the-arr-webhook)
 
 ## Path injection on the config path
 
@@ -131,3 +132,24 @@ password form coming straight back.
 
 Both cookies now share `base_cookie`, so one builder and one alert (#167,
 replacing #69 and #162) cover them.
+
+## Unsafe deserialization in the *arr webhook
+
+**The `rust/unsafe-deserialization` finding on `arr_webhook` in
+`commands/serve.rs`** (alert #177) is a false positive to dismiss, not a fix.
+The query reports any remote input that reaches `serde_json::from_slice`, and
+its only barriers are numeric, boolean and fieldless-enum types: a size check
+in front of the call, the remedy its own help text recommends, does not clear
+it.
+
+The parse is already bounded. axum's default body limit refuses a body over
+2 MiB before the handler runs, serde_json's recursion limit refuses a deeply
+nested one, and `ArrEvent` is one owned `String` with no trait object or
+polymorphic type, every other field being skipped. The value is compared with
+`"Test"` and logged; a body that does not parse only asks for a sync pass,
+which is what the endpoint is for. The test
+`the_arr_webhook_bounds_the_body_it_parses` holds both limits in place.
+
+`Json::from_bytes` would parse the same bytes through a function the query does
+not model, and so hide the finding rather than resolve it. The dismissal is
+bound to the flagged line, so reshaping the call resurfaces the finding as new.

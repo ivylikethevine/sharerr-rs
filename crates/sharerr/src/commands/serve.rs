@@ -1151,6 +1151,39 @@ mod tests {
         assert!(state.take_pass_request());
     }
 
+    /// What bounds the webhook's parse of an unauthenticated body: axum's default
+    /// body limit refuses an oversized one before the handler runs, and
+    /// serde_json's recursion limit refuses a deeply nested one, which then reads
+    /// as any other body that is not JSON.
+    #[tokio::test]
+    async fn the_arr_webhook_bounds_the_body_it_parses() {
+        use tower::ServiceExt as _;
+
+        let post = async |state: &Arc<ServeState>, body: Vec<u8>| {
+            let private = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
+            let request = axum::http::Request::post("/hooks/arr")
+                .extension(private)
+                .body(axum::body::Body::from(body))
+                .unwrap();
+            let (router, _) = ops_router().split_for_parts();
+            let response = router
+                .with_state(Arc::clone(state))
+                .oneshot(request)
+                .await
+                .unwrap();
+            response.status()
+        };
+
+        let (_dir, state) = unconfigured();
+        let oversized = vec![b' '; 2 * 1024 * 1024 + 1];
+        assert_eq!(post(&state, oversized).await, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(!state.take_pass_request());
+
+        let nested = format!(r#"{{"eventType":"Test","x":{}"#, "[".repeat(100_000));
+        assert_eq!(post(&state, nested.into_bytes()).await, StatusCode::OK);
+        assert!(state.take_pass_request());
+    }
+
     /// The digest notifications `background` fires on a successful pass —
     /// tested directly against a synthetic report rather than by driving a
     /// real share through a syncer, which `notify::send`'s own tests already
