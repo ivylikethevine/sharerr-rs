@@ -58,6 +58,20 @@ case "${1:-}" in
         ;;
 esac
 
+# The VPN stack's capabilities (NET_ADMIN, SYS_MODULE) need a Docker daemon that
+# runs as root. Where `docker` reaches a rootless one, that stack alone goes to
+# the system's through sudo, handed the two variables its compose file reads; on
+# any other host, and for every other stack, this is plain `docker`.
+DOCKER=(docker)
+if ((VPN)); then
+    case "$(docker info --format '{{json .SecurityOptions}}' 2>/dev/null || true)" in
+        *name=rootless*)
+            DOCKER=(sudo env -u DOCKER_HOST -u DOCKER_CONTEXT
+                "SHARERR_TEST_UID=$SHARERR_TEST_UID" "SHARERR_TEST_GID=$SHARERR_TEST_GID" docker)
+            ;;
+    esac
+fi
+
 if ((TM)); then
     COMPOSE=(docker compose -f docker/compose.transmission.yml)
     STATE=docker/state-tm
@@ -83,7 +97,7 @@ elif ((DL)); then
     QBIT_SERVICE=deluge
     LIDARR=0 READARR=0
 elif ((VPN)); then
-    COMPOSE=(docker compose -f docker/compose.vpn.yml)
+    COMPOSE=("${DOCKER[@]}" compose -f docker/compose.vpn.yml)
     STATE=docker/state-vpn
     SONARR_PORT=28989 RADARR_PORT=27878 QBIT_PORT=28080 SHARERR_PORT=28477
     # qBittorrent's WebUI is published by gluetun, because qBittorrent has no
@@ -124,7 +138,7 @@ BOOK_FOREIGN_ID=428113
 remove_state() {
     [[ -e $STATE ]] || return 0
     rm -rf "$STATE" 2>/dev/null && return 0
-    docker run --rm -v "$PWD/docker:/w" alpine:3 rm -rf "/w/$(basename "$STATE")" \
+    "${DOCKER[@]}" run --rm -v "$PWD/docker:/w" alpine:3 rm -rf "/w/$(basename "$STATE")" \
         >/dev/null 2>&1 || true
 }
 
@@ -716,6 +730,9 @@ elif ((DL)); then
 elif ((VPN)); then
     export SHARERR_E2E_COMPOSE=docker/compose.vpn.yml
 fi
+#    And through which command, where the stack is not under the daemon a bare
+#    `docker` reaches.
+export SHARERR_E2E_DOCKER="${DOCKER[*]}"
 # Only the plain stack carries a Lidarr container — see the `LIDARR` note
 # above — so only it tags music. Without this, the suite's discovered-file
 # count assumes music was tagged on every stack and fails on the other three.

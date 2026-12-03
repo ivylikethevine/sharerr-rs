@@ -121,8 +121,21 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Identity> {
     out
 }
 
+/// The command that reaches the stack's Docker daemon: `docker`, unless
+/// `run_docker_tests.sh` brought the stack up under another daemon and says so in
+/// `SHARERR_E2E_DOCKER`, as whitespace-separated words (`sudo docker`).
+///
+/// Listed in `settings::NON_CONFIG_ENV`, as `SHARERR_E2E_COMPOSE` is.
+fn docker() -> Command {
+    let line = std::env::var("SHARERR_E2E_DOCKER").unwrap_or_else(|_| "docker".to_owned());
+    let mut words = line.split_whitespace();
+    let mut command = Command::new(words.next().unwrap_or("docker"));
+    command.args(words);
+    command
+}
+
 fn compose(args: &[&str]) -> std::process::Output {
-    Command::new("docker")
+    docker()
         .current_dir(repo_root())
         .arg("compose")
         .args(["-f", &compose_file()])

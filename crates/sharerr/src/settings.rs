@@ -37,6 +37,7 @@ pub const NON_CONFIG_ENV: &[&str] = &[
     // The CLI's own `--log-format`, read by clap before the config loads.
     "LOG_FORMAT",
     "E2E_COMPOSE",
+    "E2E_DOCKER",
     "E2E_LIDARR",
     // Read by the opt-in mesh suite (crates/sharerr/tests/e2e_mesh.rs) —
     // the raw gossip key one mesh node issued another, needed for the

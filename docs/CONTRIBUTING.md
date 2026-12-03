@@ -162,8 +162,9 @@ one. `ci.yml`'s header comment keeps the same list.
 
 `quick lint` holds rustfmt, cargo-deny, shellcheck, the compose files,
 terraform, zizmor, actionlint, `lint_workflows.sh`, lychee offline, typos,
-markdownlint, prettier and gitleaks, each of which runs even when an earlier
-one failed, and hadolint, which only reports, in its step summary.
+markdownlint, prettier, gitleaks and `.claude/plan-scan` over the committed
+plans and agent rules, each of which runs even when an earlier one failed, and
+hadolint, which only reports, in its step summary.
 
 `gitleaks` scans the whole history, not the diff, with the known false
 positives in `.gitleaks.toml`. `dependency review` fails a PR that adds a

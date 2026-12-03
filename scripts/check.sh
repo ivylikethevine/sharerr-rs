@@ -29,8 +29,8 @@
 #   quick lint                               fmt, deny, shellcheck, compose (needs
 #                                            docker), terraform, zizmor, actionlint,
 #                                            workflows, links, typos, markdownlint,
-#                                            prettier, gitleaks; hadolint (in no
-#                                            group: advisory)
+#                                            prettier, gitleaks, plan-scan; hadolint
+#                                            (in no group: advisory)
 #   clippy + tests                           clippy, test, doc (rustdoc -D warnings);
 #                                            on a pull request, coverage-run and
 #                                            doctest (in no group: test holds it)
@@ -75,12 +75,12 @@ node_bin=.github/node_modules/.bin
 tool_dir="$root/target/ci-tools"
 export PATH="$tool_dir:$PATH"
 
-fast=(fmt shellcheck compose zizmor actionlint workflows links typos markdownlint prettier)
+fast=(fmt shellcheck compose zizmor actionlint workflows links typos markdownlint prettier plan-scan)
 lint=("${fast[@]}" clippy doc deny terraform gitleaks osv)
 all=("${lint[@]}" test msrv coverage)
 
 # Every tools.txt row some check below runs, for --install.
-pinned=(shellcheck lychee typos zizmor actionlint yq cargo-deny gitleaks terraform hadolint cargo-llvm-cov cargo-semver-checks cargo-mutants)
+pinned=(shellcheck lychee typos zizmor actionlint yq cargo-deny gitleaks rg terraform hadolint cargo-llvm-cov cargo-semver-checks cargo-mutants)
 
 in_ci() { [ "${GITHUB_ACTIONS:-}" = true ]; }
 
@@ -102,11 +102,16 @@ _skip() {
 
 # _reports_pin <binary> <pin> <verify flags> - the binary's version output
 # (the first three lines of running it with tools.txt's verify flags)
-# mentions the pin
+# mentions the pin, or `--version` does where those flags print something else
+# (rg's report its PCRE2)
 _reports_pin() {
   local out
   # shellcheck disable=SC2086 # the verify column is flags, word-split on purpose
   out="$("$1" $3 2>&1 | head -3)" || true
+  case "$out" in
+  *"$2"*) return 0 ;;
+  esac
+  out="$("$1" --version 2>&1 | head -3)" || true
   case "$out" in
   *"$2"*) return 0 ;;
   *) return 1 ;;
@@ -322,6 +327,25 @@ check_prettier() {
 check_gitleaks() {
   _need gitleaks || return
   gitleaks git --redact --no-banner --config .gitleaks.toml .
+}
+
+# The committed plans (docs/plans/) and agent rules (.claude/rules/), for a
+# developer's paths, addresses and names, and through gitleaks for secrets:
+# both are public once merged. Locally the scan reads the developer's own
+# lists. A hosted runner has none, and the login the scan blocks there is a
+# word a plan about CI spells, so an allow file excuses it.
+check_plan-scan() {
+  _need rg || return
+  _need jq || return
+  local data
+  if in_ci; then
+    data="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/plan-scan"
+    mkdir -p "$data"
+    printf 'runner\n' >"$data/allow"
+    PLAN_SCAN_DIR="$data" .claude/plan-scan
+  else
+    .claude/plan-scan
+  fi
 }
 
 # Cargo.lock and .github/package-lock.json as Scorecard reads them after a
