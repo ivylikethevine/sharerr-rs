@@ -267,6 +267,11 @@ docker compose -f docker/compose.two-instance.yml down -v && rm -rf docker/state
 docker compose -f docker/compose.mesh.yml down -v         && rm -rf docker/state-mesh
 ```
 
+The VPN stack needs a Docker daemon that runs as root. Where `docker` reaches a
+rootless one, `run_docker_tests.sh --vpn` brings it up under the system's
+through `sudo docker`, and its line above takes `sudo` too; every other host
+and stack uses plain `docker`.
+
 If `rm -rf` fails with a permission error, Docker auto-created the directory
 as root before the script could:
 
