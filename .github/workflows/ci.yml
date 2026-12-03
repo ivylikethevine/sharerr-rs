@@ -267,7 +267,7 @@ jobs:
       - id: tools
         uses: ./.github/actions/setup-tools
         with:
-          tools: shellcheck zizmor actionlint yq lychee typos gitleaks
+          tools: shellcheck zizmor actionlint yq lychee typos gitleaks rg
 
       # zizmor catches expression injection, untrusted checkouts feeding
       # privileged jobs, and cache/artifact poisoning; actionlint a bad `needs`,
@@ -317,6 +317,12 @@ jobs:
       - name: Scan the history for secrets (gitleaks)
         if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: scripts/check.sh gitleaks
+
+      # Plans and agent rules are public once merged, so neither holds a
+      # developer's paths, addresses or names.
+      - name: Scan the plans and agent rules (plan-scan)
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
+        run: scripts/check.sh plan-scan
 
       # npm's download cache, not node_modules: `npm ci` still installs from
       # the lockfile and checks every integrity hash, it just stops
