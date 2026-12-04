@@ -164,7 +164,10 @@ No real media, ever. `sharerr-testkit`'s `gen-fixtures` binary generates the
 files tier 2 seeds; `seed-arr` pushes them into the *arr apps. Neither runs
 as part of tier 1. `scripts/screenshot_pages.sh` screenshots every page
 `sharerr preview` serves, for refreshing the README's screenshots after a
-layout change.
+layout change. `scripts/scratch/preview_html_diff.sh` and
+`scripts/scratch/preview_visual_diff.sh` compare two binaries' preview pages,
+by HTML and by pixels, to show that a template or stylesheet refactor changes
+nothing a browser shows.
 
 ## Coverage
 
