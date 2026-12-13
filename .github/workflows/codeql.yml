@@ -40,7 +40,7 @@ jobs:
   # other's result.
   analyze-rust:
     name: CodeQL (rust)
-    if: false
+    if: github.event.pull_request.draft != true && github.head_ref != 'codeql-skip-test'
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
