@@ -297,11 +297,10 @@ after a run of reused merges the cache is whatever the last full push (or a
 manual dispatch on `main`, which never reuses) wrote.
 
 **Every job starts with `step-security/harden-runner`**, with the
-`egress-policy` spelled out: `audit`, or `block` to an allowlist in the seven
+`egress-policy` spelled out: `audit`, or `block` to an allowlist in the eight
 jobs [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#what-ci-runs) lists.
 `lint_workflows.sh` rule 6 fails a job without it (the action's own default
-is `block`, which with no allowlist would cut a job off); a blocking job has a
-`dns-experiment` step before it, which the rule says why.
+is `block`, which with no allowlist would cut a job off).
 
 **`image-scan.yml` runs two scans that answer different questions.** `trivy`
 scans both images the repo _publishes_ ("has what we shipped gone stale");
