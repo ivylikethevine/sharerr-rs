@@ -115,6 +115,18 @@ Test hygiene:
      and two tests running at once share one path. A directory the harness
      owns (beside the library, inside its `TempDir`) removes both.
 
+Tooling:
+
+128. **OpenTofu checks the lighthouse modules.** Small. The `terraform` group
+     of `scripts/check.sh` formats and validates
+     `docker/deploy/lighthouse/terraform/` with HashiCorp's `terraform`,
+     pinned in `tools.txt` from releases.hashicorp.com, while the modules'
+     README already says OpenTofu runs them unchanged. Pin `tofu` from its
+     own release in its place, run `tofu fmt` and `tofu validate` in the
+     check, and lead that README, `docs/LIGHTHOUSE.md` and CONTRIBUTING with
+     OpenTofu, Terraform still named as working. The directory's name, the
+     provider pins and dependabot's `terraform` ecosystem stay as they are.
+
 ## On hold
 
 6. **IPv6 link-local and IPv4-mapped addresses in `is_private_ip`.** Waits on
