@@ -208,12 +208,12 @@ crate, an npm package or a Terraform provider falls behind, and each bump is
 a hand edit made from its tracking issue.
 
 Every job in every workflow starts with `step-security/harden-runner`, in
-`audit` mode except seven jobs that `block` egress to an allowlist:
+`audit` mode except eight jobs that `block` egress to an allowlist:
 `docker.yml`'s `publish` and `release`, `codeql.yml`'s `analyze-actions`,
-`pages.yml`'s `deploy`, `scorecard.yml`'s `analysis`, `tool-versions.yml`'s
-`check` and `rerun-timeouts.yml`'s `rerun`. All but `analysis` run a
-`dns-experiment` step before it. `.github/scripts/lint_workflows.sh` (rule 6)
-fails a job that does not start with it.
+`pages.yml`'s `build` and `deploy`, `release-note.yml`'s `release-note`,
+`scorecard.yml`'s `analysis` and `tool-versions.yml`'s `check`.
+`.github/scripts/lint_workflows.sh` (rule 6) fails a job that does not start
+with it.
 
 `./scripts/run_codeql.sh` runs CodeQL's analysis entirely locally, worth
 doing before pushing anything that touches crypto, secret handling, or a
