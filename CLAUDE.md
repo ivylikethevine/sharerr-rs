@@ -405,8 +405,7 @@ archive kind, verify flag, sha256, per platform where the asset differs),
 read by that action through `setup-tool/install.sh`, by `check_tool_versions.sh`, and by
 `scripts/check.sh --install` (into `target/ci-tools/`); bumping one is a hand
 edit to that file and nothing else. Its `kind` column is `raw`, `tar.gz`,
-`tar.xz`, `zip` (terraform, which HashiCorp ships zipped from
-releases.hashicorp.com rather than as a GitHub asset), or a source build;
+`tar.xz`, `zip`, or a source build;
 the file's header documents each. A job lists every tool it needs in one
 `tools:` input, so it pays one shared `actions/cache` round trip. A new tool a
 check uses also needs adding to `scripts/check.sh`'s `pinned` list, or

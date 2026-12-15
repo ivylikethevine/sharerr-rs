@@ -377,17 +377,17 @@ jobs:
         if: ${{ !cancelled() && steps.deny-install.outcome == 'success' }}
         run: scripts/check.sh deny
 
-      # The hosted-lighthouse Terraform modules are published recommendations
-      # that nothing in CI applies, so a syntax or provider-schema break would
-      # otherwise ship unnoticed. `init -backend=false` fetches provider schemas
-      # only; no credentials, no state.
+      # The hosted-lighthouse modules are published recommendations that
+      # nothing in CI applies, so a syntax or provider-schema break would
+      # otherwise ship unnoticed. OpenTofu's `init -backend=false` fetches
+      # provider schemas only; no credentials, no state.
       - id: terraform-install
         if: ${{ !cancelled() && env.TERRAFORM_CHANGED == 'true' }}
         uses: ./.github/actions/setup-tools
         with:
-          tools: terraform
+          tools: tofu
 
-      - name: Check formatting and validate every module (terraform)
+      - name: Check formatting and validate every module (OpenTofu)
         if: ${{ !cancelled() && steps.terraform-install.outcome == 'success' }}
         run: scripts/check.sh terraform
 
