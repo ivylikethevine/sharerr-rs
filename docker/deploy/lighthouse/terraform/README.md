@@ -1,4 +1,4 @@
-# A hosted lighthouse, by Terraform
+# A hosted lighthouse, by OpenTofu
 
 Four root modules that stand up one `sharerr-lighthouse` on a cloud
 free tier or a small paid plan, for a friend group that would rather not run
@@ -28,7 +28,7 @@ lookup answer only as trustworthy as the wire it travels).
 
 ## Before you start
 
-- Terraform 1.6+ or OpenTofu.
+- OpenTofu, or Terraform 1.6+.
 - For `aws/`: credentials in the environment or `~/.aws`.
 - For `azure/`: `az login`, and a subscription id (`az account show`) in
   `ARM_SUBSCRIPTION_ID` or the `subscription_id` variable.
@@ -44,14 +44,14 @@ lookup answer only as trustworthy as the wire it travels).
 
 ```bash
 cd aws            # or azure, fly or linode
-terraform init
-terraform apply -var domain=lighthouse.example.net   # VM targets: omit for plain HTTP
-terraform output lighthouse_url
+tofu init
+tofu apply -var domain=lighthouse.example.net   # VM targets: omit for plain HTTP
+tofu output lighthouse_url
 ```
 
 Then each friend puts that URL in `lighthouse.urls` (Settings → Lighthouse),
 and points their own instance's `lighthouse.urls` at it too so it can report
-its endpoint. `terraform destroy` removes everything, Elastic IP included —
+its endpoint. `tofu destroy` removes everything, Elastic IP included —
 an idle Elastic IP is the one thing here that bills while nothing runs.
 
 Azure requires an SSH public key (`-var "ssh_public_key=$(cat
@@ -60,7 +60,7 @@ Azure requires an SSH public key (`-var "ssh_public_key=$(cat
 Without a key the Linode gets a generated root password, since Linode
 refuses an image with neither: it stays in the state, and only the Lish
 console would take it.
-OpenTofu runs every module unchanged: `tofu` in place of `terraform`.
+Terraform runs every module unchanged: `terraform` in place of `tofu`.
 
 ## What runs on the box
 

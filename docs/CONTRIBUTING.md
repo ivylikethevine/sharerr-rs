@@ -137,7 +137,7 @@ decides whether anything but Markdown and the shared CI files and lint configs
 changed; a PR touching only those shows
 few checks, by design. Inside `quick lint`, `cargo-deny` runs only when a
 manifest, `Cargo.lock` or `deny.toml` changed (`advisories.yml` reports a new
-advisory against a tree nobody touched), and terraform only when the modules, a
+advisory against a tree nobody touched), and OpenTofu only when the lighthouse modules, a
 `.github/actions/setup-tool` or `setup-tools` file or `scripts/check.sh` changed. Everything
 runs on every push to `main` and every PR, except a draft PR: `ci.yml`,
 `codeql.yml`, `docker.yml` and `release-note.yml` skip every job until the PR
@@ -161,7 +161,8 @@ one. `ci.yml`'s header comment keeps the same list.
 | `docker (sharerr) / build`, `docker (lighthouse) / build` (amd64 only) | `docker.yml`       | Yes; also the de-facto MSRV check and a smoke test  |
 
 `quick lint` holds rustfmt, cargo-deny, shellcheck, the compose files,
-terraform, zizmor, actionlint, `lint_workflows.sh`, lychee offline, typos,
+OpenTofu (`fmt` and `validate` over the lighthouse modules, which Terraform
+runs too), zizmor, actionlint, `lint_workflows.sh`, lychee offline, typos,
 markdownlint, prettier, gitleaks and `.claude/plan-scan` over the committed
 plans and agent rules, each of which runs even when an earlier one failed, and
 hadolint, which only reports, in its step summary.

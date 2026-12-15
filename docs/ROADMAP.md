@@ -50,14 +50,28 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
   build runs without an incremental cache, to cut the size of `target/`.
   Neither the disk saving nor the effect on build and mutant times (5) is
   measured.
+- No script or workflow pipes into `grep -q` (SC2337, new in shellcheck
+  0.12.0): the mesh peer check and the two-instance file wait discard plain
+  `grep`'s output instead, and the two tag-format checks (`docker.yml`'s gate,
+  `docker-image.yml`'s version step) read a here-string. Under 0.12.0 the
+  shared CI files' sync passed the shellcheck step and failed actionlint on
+  those two checks alone; the here-string form has not yet run under 0.12.0
+  in a workflow.
+- The sync tests make their stand-in media in a folder beside the library,
+  inside the harness's temp dir, not in `$TMPDIR` itself; the 130 `sync::`
+  tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
+- `scripts/check.sh --fast terraform` passes, `tofu fmt -check` and
+  `tofu validate` over all five lighthouse modules included, with OpenTofu
+  1.12.6; the pinned 1.13.11 was not run here.
 - Open questions: who may call the local hooks (6), and the held-back
   simplifications (10 to 20, 29 to 106, 115 to 125).
 
 ## Order of work
 
-- The items under Now: 126 before the next mutation sitting, 4, which
-  publishes outside the repo and so starts on the maintainer's word, and 5 a
-  phase at a time.
+- The items under Now: 126 before the next mutation sitting, 128 with the
+  shared CI files' sync that brings its pin, 4,
+  which publishes outside the repo and so starts on the maintainer's word,
+  and 5 a phase at a time.
 - 6, 10 to 20, 29 to 106 and 115 to 125 once their decisions are made; 7
   once Prowlarr allows it.
 - The items under Later are not scheduled.
@@ -101,19 +115,21 @@ For running 5's sittings:
 126. **Mutation runs start without an approval prompt.** Small. A sitting runs
      outside the agent sandbox, which refuses some loopback connections the
      wiremock tests need, so each launch waits on a permission prompt and an
-     unattended sitting stalls there. An allow rule in `.claude/settings.json`
-     for `scripts/check.sh mutants`, or a `scripts/scratch/` wrapper taking
-     the cargo-mutants arguments if the rule cannot match a leading
-     `MUTANTS_ARGS=`, lets one start unattended.
+     unattended sitting stalls there. An allow rule cannot match a leading
+     `MUTANTS_ARGS=`, so `scripts/scratch/mutants.sh` takes cargo-mutants'
+     arguments as its own; what is left is the allow rule and sandbox
+     exclusion for `bash scripts/scratch/mutants.sh *` in
+     `.claude/settings.json`, and a first sitting started through it.
 
-Test hygiene:
+Tooling:
 
-127. **Sync tests write their stand-in media inside their temp dir.** Small.
-     Four tests in `sync/tests.rs` pass `h.library.root.parent()` to
-     `a_real_torrent`, which is `$TMPDIR` itself, so `theirs.mkv`,
-     `elsewhere.mkv` and `season-pack.mkv` are left there after every run,
-     and two tests running at once share one path. A directory the harness
-     owns (beside the library, inside its `TempDir`) removes both.
+128. **OpenTofu checks the lighthouse modules.** Small. Done in the tree:
+     `scripts/check.sh terraform` and `ci.yml` run `tofu fmt` and
+     `tofu validate`, `.tool-versions` names OpenTofu, and the modules'
+     README, `docs/LIGHTHOUSE.md` and CONTRIBUTING lead with it. Waits on the
+     shared CI files' sync to replace the `terraform` row of `tools.txt` with
+     the `tofu` pin, and lands with or after it: before it, `tools: tofu` has
+     no row to install.
 
 ## On hold
 

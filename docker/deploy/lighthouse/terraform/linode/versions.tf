@@ -4,7 +4,7 @@ terraform {
   required_providers {
     linode = {
       source  = "linode/linode"
-      version = "~> 4.7"
+      version = "~> 4.7, != 4.11.0"
     }
     random = {
       source  = "hashicorp/random"
