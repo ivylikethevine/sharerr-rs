@@ -55,8 +55,8 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
   `grep`'s output instead, and the two tag-format checks (`docker.yml`'s gate,
   `docker-image.yml`'s version step) read a here-string. Under 0.12.0 the
   shared CI files' sync passed the shellcheck step and failed actionlint on
-  those two checks alone; the here-string form has not yet run under 0.12.0
-  in a workflow.
+  those two checks alone; with the here-string form in, `CI` and `Docker`
+  passed on `main` on 2026-12-15.
 - The sync tests make their stand-in media in a folder beside the library,
   inside the harness's temp dir, not in `$TMPDIR` itself; the 130 `sync::`
   tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
