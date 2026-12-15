@@ -124,7 +124,7 @@ same one-liner is at
 with a `compose.tls.yaml` override that puts Caddy in front for a domain you
 own.
 
-**On a cloud, by Terraform or OpenTofu.**
+**On a cloud, by OpenTofu or Terraform.**
 [`docker/deploy/lighthouse/terraform/`](https://github.com/ivylikethevine/sharerr-rs/tree/main/docker/deploy/lighthouse/terraform)
 holds four root modules — one t3.micro on AWS, one B1s VM on Azure, one
 small machine on Fly.io, one Nanode on Linode — that stand up the container above with a

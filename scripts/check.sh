@@ -80,7 +80,7 @@ lint=("${fast[@]}" clippy doc deny terraform gitleaks osv)
 all=("${lint[@]}" test msrv coverage)
 
 # Every tools.txt row some check below runs, for --install.
-pinned=(shellcheck lychee typos zizmor actionlint yq cargo-deny gitleaks rg terraform hadolint cargo-llvm-cov cargo-semver-checks cargo-mutants)
+pinned=(shellcheck lychee typos zizmor actionlint yq cargo-deny gitleaks rg tofu hadolint cargo-llvm-cov cargo-semver-checks cargo-mutants)
 
 in_ci() { [ "${GITHUB_ACTIONS:-}" = true ]; }
 
@@ -260,22 +260,22 @@ check_compose() {
   .github/scripts/validate_compose.sh
 }
 
-# fmt over the whole tree; init + validate in every directory holding *.tf.
-# -backend=false: validation needs the providers' schemas, never state.
-# Provider plugins go under target/ rather than a .terraform/ in the tree.
+# The lighthouse modules, by OpenTofu: fmt over the whole tree; init +
+# validate in every directory holding *.tf. -backend=false: validation needs
+# the providers' schemas, never state. Provider plugins go under target/
+# rather than a .terraform/ in the tree.
 check_terraform() {
-  _need terraform || return
+  _need tofu || return
   local base=docker/deploy/lighthouse/terraform dir data rc=0
-  export CHECKPOINT_DISABLE=1
-  terraform fmt -check -recursive -diff "$base" || rc=1
+  tofu fmt -check -recursive -diff "$base" || rc=1
   while IFS= read -r dir; do
-    echo "terraform validate: $dir"
-    data="$root/target/terraform/${dir//\//_}"
-    TF_DATA_DIR="$data" terraform -chdir="$dir" init -backend=false -input=false -no-color >/dev/null || {
+    echo "tofu validate: $dir"
+    data="$root/target/tofu/${dir//\//_}"
+    TF_DATA_DIR="$data" tofu -chdir="$dir" init -backend=false -input=false -no-color >/dev/null || {
       rc=1
       continue
     }
-    TF_DATA_DIR="$data" terraform -chdir="$dir" validate -no-color || rc=1
+    TF_DATA_DIR="$data" tofu -chdir="$dir" validate -no-color || rc=1
   done < <(_files "$base/**/*.tf" | xargs -0 -n1 dirname | sort -u)
   return "$rc"
 }
