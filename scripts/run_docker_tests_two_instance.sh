@@ -59,17 +59,17 @@ MOVIE_ID=31
 # See `run_docker_tests.sh`'s own copy of this function for the reasoning —
 # unchanged here.
 remove_state() {
-    [[ -e $STATE ]] || return 0
-    rm -rf "$STATE" 2>/dev/null && return 0
-    docker run --rm -v "$PWD/docker:/w" alpine:3 rm -rf "/w/$(basename "$STATE")" \
-        >/dev/null 2>&1 || true
+  [[ -e $STATE ]] || return 0
+  rm -rf "$STATE" 2>/dev/null && return 0
+  docker run --rm -v "$PWD/docker:/w" alpine:3 rm -rf "/w/$(basename "$STATE")" \
+    >/dev/null 2>&1 || true
 }
 
 teardown() {
-    local status=$?
-    "${COMPOSE[@]}" down -v --remove-orphans || true
-    remove_state
-    return $status
+  local status=$?
+  "${COMPOSE[@]}" down -v --remove-orphans || true
+  remove_state
+  return $status
 }
 # `DEBUG_NO_TEARDOWN=1 ./run_docker_tests_two_instance.sh` skips the trap,
 # leaving both stacks up for a live post-mortem — `docker compose -f
@@ -81,50 +81,50 @@ teardown() {
 # Unchanged from `run_docker_tests.sh` — see its own comment for why this is
 # host-side and why the fourth argument exists.
 wait_for() {
-    local name=$1 port=$2 path=$3 accept=${4:-'^2[0-9][0-9]$'} deadline=$((SECONDS + 180)) code
-    printf 'waiting for %s' "$name"
-    while true; do
-        code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
-            "http://127.0.0.1:$port$path" 2>/dev/null || true)
-        [[ $code =~ $accept ]] && break
-        if ((SECONDS > deadline)); then
-            echo " — gave up after 180s (last status: ${code:-no response})"
-            "${COMPOSE[@]}" logs "$name" | tail -30
-            return 1
-        fi
-        printf .
-        [[ -t 1 ]] || printf '\n'
-        sleep 2
-    done
-    echo " ok"
+  local name=$1 port=$2 path=$3 accept=${4:-'^2[0-9][0-9]$'} deadline=$((SECONDS + 180)) code
+  printf 'waiting for %s' "$name"
+  while true; do
+    code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
+      "http://127.0.0.1:$port$path" 2>/dev/null || true)
+    [[ $code =~ $accept ]] && break
+    if ((SECONDS > deadline)); then
+      echo " — gave up after 180s (last status: ${code:-no response})"
+      "${COMPOSE[@]}" logs "$name" | tail -30
+      return 1
+    fi
+    printf .
+    [[ -t 1 ]] || printf '\n'
+    sleep 2
+  done
+  echo " ok"
 }
 
 # Unchanged from `run_docker_tests.sh`, generalised to take the config.xml
 # path directly rather than deriving it from a single `$STATE` — this script
 # has two.
 api_key() {
-    local name=$1 file=$2 key
-    if [[ ! -f $file ]]; then
-        echo "error: $file does not exist — did $name finish its first start?" >&2
-        return 1
-    fi
-    key=$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$file")
-    if [[ -z $key ]]; then
-        echo "error: no <ApiKey> in $file" >&2
-        return 1
-    fi
-    printf %s "$key"
+  local name=$1 file=$2 key
+  if [[ ! -f $file ]]; then
+    echo "error: $file does not exist — did $name finish its first start?" >&2
+    return 1
+  fi
+  key=$(sed -n 's:.*<ApiKey>\(.*\)</ApiKey>.*:\1:p' "$file")
+  if [[ -z $key ]]; then
+    echo "error: no <ApiKey> in $file" >&2
+    return 1
+  fi
+  printf %s "$key"
 }
 
 # Unchanged from `run_docker_tests.sh`, generalised to take the target
 # container.
 vault_set() {
-    local container=$1 key=$2 value=$3
-    if [[ -z $value ]]; then
-        echo "error: refusing to store an empty value for $key on $container" >&2
-        return 1
-    fi
-    printf %s "$value" | "${COMPOSE[@]}" exec -T "$container" sharerr vault set "$key"
+  local container=$1 key=$2 value=$3
+  if [[ -z $value ]]; then
+    echo "error: refusing to store an empty value for $key on $container" >&2
+    return 1
+  fi
+  printf %s "$value" | "${COMPOSE[@]}" exec -T "$container" sharerr vault set "$key"
 }
 
 # Unchanged in mechanism from `run_docker_tests.sh`'s own `qbittorrent_api_key`
@@ -133,24 +133,24 @@ vault_set() {
 # to be minted from *inside sharerr-a's* container (the only one whose vault
 # it belongs in).
 qbittorrent_api_key() {
-    local password=$1 host=$2 exec_container=$3 response key
-    # shellcheck disable=SC2016
-    response=$("${COMPOSE[@]}" exec -T -e QBIT_PW="$password" -e QBIT_HOST="$host" "$exec_container" sh -c '
+  local password=$1 host=$2 exec_container=$3 response key
+  # shellcheck disable=SC2016
+  response=$("${COMPOSE[@]}" exec -T -e QBIT_PW="$password" -e QBIT_HOST="$host" "$exec_container" sh -c '
         base="http://$QBIT_HOST:8080"
         curl -sf -c /tmp/qbit-cookie \
             --data-urlencode "username=admin" --data-urlencode "password=$QBIT_PW" \
             -H "Referer: $base" "$base/api/v2/auth/login" >/dev/null &&
         curl -sf -X POST -b /tmp/qbit-cookie -H "Referer: $base" "$base/api/v2/app/rotateAPIKey"
     ') || {
-        echo "error: could not log in to $host to mint a WebUI API key" >&2
-        return 1
-    }
-    key=$(sed -n 's/.*"apiKey":"\([^"]*\)".*/\1/p' <<<"$response")
-    if [[ -z $key ]]; then
-        echo "error: $host did not return an API key: $response" >&2
-        return 1
-    fi
-    printf %s "$key"
+    echo "error: could not log in to $host to mint a WebUI API key" >&2
+    return 1
+  }
+  key=$(sed -n 's/.*"apiKey":"\([^"]*\)".*/\1/p' <<<"$response")
+  if [[ -z $key ]]; then
+    echo "error: $host did not return an API key: $response" >&2
+    return 1
+  fi
+  printf %s "$key"
 }
 
 # qBittorrent's temporary admin password, printed to its log on first start —
@@ -160,14 +160,14 @@ qbittorrent_api_key() {
 # as *Radarr-B's* download client, which authenticates the ordinary way, so
 # its temporary password is used directly rather than rotated away.
 qbittorrent_temp_password() {
-    local service=$1 pw
-    if ! pw=$("${COMPOSE[@]}" logs "$service" 2>/dev/null |
-        grep -i 'temporary password' | awk '{print $NF}' | tail -n 1) || [[ -z ${pw:-} ]]; then
-        echo "error: $service logged no temporary password." >&2
-        echo "       Its config volume is not fresh — run: ${COMPOSE[*]} down -v" >&2
-        return 1
-    fi
-    printf %s "$pw"
+  local service=$1 pw
+  if ! pw=$("${COMPOSE[@]}" logs "$service" 2>/dev/null |
+    grep -i 'temporary password' | awk '{print $NF}' | tail -n 1) || [[ -z ${pw:-} ]]; then
+    echo "error: $service logged no temporary password." >&2
+    echo "       Its config volume is not fresh — run: ${COMPOSE[*]} down -v" >&2
+    return 1
+  fi
+  printf %s "$pw"
 }
 
 # 1. Fixtures — same synthetic library the single-instance stack shares.
@@ -227,20 +227,20 @@ vault_set sharerr-a qbittorrent.api_key "$QBIT_A_KEY"
 SETUP_PW=sharerr-test-admin-password
 COOKIES=$(mktemp)
 curl -sf -c "$COOKIES" \
-    --data-urlencode "username=admin" \
-    --data-urlencode "password=$SETUP_PW" \
-    --data-urlencode "confirm=$SETUP_PW" \
-    "http://127.0.0.1:$SHARERR_A_PORT/setup" -o /dev/null
+  --data-urlencode "username=admin" \
+  --data-urlencode "password=$SETUP_PW" \
+  --data-urlencode "confirm=$SETUP_PW" \
+  "http://127.0.0.1:$SHARERR_A_PORT/setup" -o /dev/null
 
 PEERS_BODY=$(curl -sf -b "$COOKIES" \
-    --data-urlencode "label=radarr-b" \
-    --data-urlencode "scope=movies" \
-    "http://127.0.0.1:$SHARERR_A_PORT/peers")
+  --data-urlencode "label=radarr-b" \
+  --data-urlencode "scope=movies" \
+  "http://127.0.0.1:$SHARERR_A_PORT/peers")
 TORZNAB_KEY=$(sed -n 's/.*<code>\([^<]*\)<\/code>.*/\1/p' <<<"$PEERS_BODY" | head -n1)
 if [[ -z $TORZNAB_KEY ]]; then
-    echo "error: could not create a peer on instance A or extract its key" >&2
-    echo "$PEERS_BODY" >&2
-    exit 1
+  echo "error: could not create a peer on instance A or extract its key" >&2
+  echo "$PEERS_BODY" >&2
+  exit 1
 fi
 
 # 6. Confirm instance A is actually wired before pointing Radarr-B at it, and
@@ -251,14 +251,14 @@ fi
 printf 'waiting for sharerr-a to accept its credentials'
 doctor_deadline=$((SECONDS + 120))
 until "${COMPOSE[@]}" exec -T sharerr-a sharerr doctor >/tmp/sharerr-a-doctor.log 2>&1; do
-    if ((SECONDS > doctor_deadline)); then
-        echo " — gave up after 120s"
-        cat /tmp/sharerr-a-doctor.log
-        exit 1
-    fi
-    printf .
-    [[ -t 1 ]] || printf '\n'
-    sleep 5
+  if ((SECONDS > doctor_deadline)); then
+    echo " — gave up after 120s"
+    cat /tmp/sharerr-a-doctor.log
+    exit 1
+  fi
+  printf .
+  [[ -t 1 ]] || printf '\n'
+  sleep 5
 done
 echo " ok"
 cat /tmp/sharerr-a-doctor.log
@@ -284,26 +284,26 @@ cat /tmp/sharerr-a-doctor.log
 #    one setting it exists to pin, and the response is read back to confirm
 #    the pin actually took rather than assumed.
 schema=$(curl -sf -H "X-Api-Key: $PROWLARR_KEY" \
-    "http://127.0.0.1:$PROWLARR_PORT/api/v1/indexer/schema")
+  "http://127.0.0.1:$PROWLARR_PORT/api/v1/indexer/schema")
 generic_torznab=$(jq -c '.[] | select(.name == "Generic Torznab")' <<<"$schema")
 if [[ -z $generic_torznab ]]; then
-    echo "error: prowlarr's indexer schema has no \"Generic Torznab\" entry" >&2
-    exit 1
+  echo "error: prowlarr's indexer schema has no \"Generic Torznab\" entry" >&2
+  exit 1
 fi
 
 # Every indexer needs an App Profile — Prowlarr ships one ("Standard") on
 # first start, fetched rather than assumed to be id 1: an upgrade or a
 # not-quite-fresh config could renumber or rename it.
 app_profile_id=$(curl -sf -H "X-Api-Key: $PROWLARR_KEY" \
-    "http://127.0.0.1:$PROWLARR_PORT/api/v1/appprofile" | jq -r '.[0].id')
+  "http://127.0.0.1:$PROWLARR_PORT/api/v1/appprofile" | jq -r '.[0].id')
 if [[ -z $app_profile_id || $app_profile_id == null ]]; then
-    echo "error: prowlarr has no app profile to assign the indexer to" >&2
-    exit 1
+  echo "error: prowlarr has no app profile to assign the indexer to" >&2
+  exit 1
 fi
 
 prowlarr_indexer=$(jq -c \
-    --arg url "http://sharerr-a:8477" --arg key "$TORZNAB_KEY" \
-    --argjson profile "$app_profile_id" '
+  --arg url "http://sharerr-a:8477" --arg key "$TORZNAB_KEY" \
+  --argjson profile "$app_profile_id" '
     .enable = true | .name = "sharerr-a" | .appProfileId = $profile |
     .fields = (.fields | map(
         if .name == "baseUrl" then .value = $url
@@ -320,28 +320,27 @@ prowlarr_indexer=$(jq -c \
 # ran for real (see the download-client add below, which inherited the fix).
 indexer_body=/tmp/prowlarr-indexer-response.json
 indexer_status=$(curl -s -o "$indexer_body" -w '%{http_code}' -X POST \
-    -H "X-Api-Key: $PROWLARR_KEY" -H 'Content-Type: application/json' \
-    --data "$prowlarr_indexer" \
-    "http://127.0.0.1:$PROWLARR_PORT/api/v1/indexer")
+  -H "X-Api-Key: $PROWLARR_KEY" -H 'Content-Type: application/json' \
+  --data "$prowlarr_indexer" \
+  "http://127.0.0.1:$PROWLARR_PORT/api/v1/indexer")
 if ((indexer_status >= 300)); then
-    echo "error: prowlarr refused to add sharerr-a as an indexer ($indexer_status):" >&2
-    cat "$indexer_body" >&2
-    exit 1
+  echo "error: prowlarr refused to add sharerr-a as an indexer ($indexer_status):" >&2
+  cat "$indexer_body" >&2
+  exit 1
 fi
 if ! jq -e '.fields[] | select(.name == "torrentBaseSettings.preferMagnetUrl") | .value == false' \
-    "$indexer_body" >/dev/null
-then
-    echo "error: prowlarr did not save preferMagnetUrl=false on sharerr-a's indexer:" >&2
-    cat "$indexer_body" >&2
-    exit 1
+  "$indexer_body" >/dev/null; then
+  echo "error: prowlarr did not save preferMagnetUrl=false on sharerr-a's indexer:" >&2
+  cat "$indexer_body" >&2
+  exit 1
 fi
 echo "prowlarr: sharerr-a added as an indexer, preferMagnetUrl=false confirmed"
 
 app_schema=$(curl -sf -H "X-Api-Key: $PROWLARR_KEY" \
-    "http://127.0.0.1:$PROWLARR_PORT/api/v1/applications/schema")
+  "http://127.0.0.1:$PROWLARR_PORT/api/v1/applications/schema")
 radarr_app=$(jq -c '.[] | select(.implementation == "Radarr")' <<<"$app_schema")
 prowlarr_app=$(jq -c \
-    --arg base "http://radarr-b:7878" --arg key "$RADARR_B_KEY" '
+  --arg base "http://radarr-b:7878" --arg key "$RADARR_B_KEY" '
     .enable = true | .name = "radarr-b" |
     .fields = (.fields | map(
         if .name == "prowlarrUrl" then .value = "http://prowlarr:9696"
@@ -352,13 +351,13 @@ prowlarr_app=$(jq -c \
 
 app_body=/tmp/prowlarr-application-response.json
 app_status=$(curl -s -o "$app_body" -w '%{http_code}' -X POST \
-    -H "X-Api-Key: $PROWLARR_KEY" -H 'Content-Type: application/json' \
-    --data "$prowlarr_app" \
-    "http://127.0.0.1:$PROWLARR_PORT/api/v1/applications")
+  -H "X-Api-Key: $PROWLARR_KEY" -H 'Content-Type: application/json' \
+  --data "$prowlarr_app" \
+  "http://127.0.0.1:$PROWLARR_PORT/api/v1/applications")
 if ((app_status >= 300)); then
-    echo "error: prowlarr refused to add radarr-b as an application ($app_status):" >&2
-    cat "$app_body" >&2
-    exit 1
+  echo "error: prowlarr refused to add radarr-b as an application ($app_status):" >&2
+  cat "$app_body" >&2
+  exit 1
 fi
 echo "prowlarr: radarr-b added as an application"
 
@@ -371,24 +370,25 @@ echo "prowlarr: radarr-b added as an application"
 printf 'waiting for prowlarr to sync sharerr-a down to radarr-b'
 sync_deadline=$((SECONDS + 60))
 while true; do
-    radarr_b_indexers=$(curl -sf -H "X-Api-Key: $RADARR_B_KEY" \
-        "http://127.0.0.1:$RADARR_B_PORT/api/v3/indexer" || true)
-    jq -e 'any(.[]; .name | startswith("sharerr-a"))' <<<"$radarr_b_indexers" >/dev/null 2>&1 && break
-    if ((SECONDS > sync_deadline)); then
-        echo " — gave up after 60s"
-        echo "${radarr_b_indexers:-<no response from radarr-b>}" >&2
-        exit 1
-    fi
-    printf .
-    [[ -t 1 ]] || printf '\n'
-    sleep 3
+  radarr_b_indexers=$(curl -sf -H "X-Api-Key: $RADARR_B_KEY" \
+    "http://127.0.0.1:$RADARR_B_PORT/api/v3/indexer" || true)
+  jq -e 'any(.[]; .name | startswith("sharerr-a"))' <<<"$radarr_b_indexers" >/dev/null 2>&1 && break
+  if ((SECONDS > sync_deadline)); then
+    echo " — gave up after 60s"
+    echo "${radarr_b_indexers:-<no response from radarr-b>}" >&2
+    exit 1
+  fi
+  printf .
+  [[ -t 1 ]] || printf '\n'
+  sleep 3
 done
 echo " ok"
 
 # Instance B's own qBittorrent as Radarr-B's download client — Prowlarr only
 # ever manages indexers, never download clients, so this half is still
 # registered directly, same as before.
-radarr_b_download_client=$(cat <<JSON
+radarr_b_download_client=$(
+  cat <<JSON
 {
   "enable": true, "protocol": "torrent", "priority": 1,
   "name": "qbittorrent-b",
@@ -406,13 +406,13 @@ JSON
 )
 client_body=/tmp/radarr-b-downloadclient-response.json
 client_status=$(curl -s -o "$client_body" -w '%{http_code}' -X POST \
-    -H "X-Api-Key: $RADARR_B_KEY" -H 'Content-Type: application/json' \
-    --data "$radarr_b_download_client" \
-    "http://127.0.0.1:$RADARR_B_PORT/api/v3/downloadclient")
+  -H "X-Api-Key: $RADARR_B_KEY" -H 'Content-Type: application/json' \
+  --data "$radarr_b_download_client" \
+  "http://127.0.0.1:$RADARR_B_PORT/api/v3/downloadclient")
 if ((client_status >= 300)); then
-    echo "error: radarr-b refused to add qbittorrent-b as a download client ($client_status):" >&2
-    cat "$client_body" >&2
-    exit 1
+  echo "error: radarr-b refused to add qbittorrent-b as a download client ($client_status):" >&2
+  cat "$client_body" >&2
+  exit 1
 fi
 echo "radarr-b: qbittorrent-b added as a download client"
 
@@ -422,33 +422,33 @@ echo "radarr-b: qbittorrent-b added as a download client"
 #    human picks a release from — and hands the release to the download
 #    client just registered.
 command_response=$(curl -sf -X POST \
-    -H "X-Api-Key: $RADARR_B_KEY" -H 'Content-Type: application/json' \
-    --data "{\"name\":\"MoviesSearch\",\"movieIds\":[$MOVIE_ID]}" \
-    "http://127.0.0.1:$RADARR_B_PORT/api/v3/command")
+  -H "X-Api-Key: $RADARR_B_KEY" -H 'Content-Type: application/json' \
+  --data "{\"name\":\"MoviesSearch\",\"movieIds\":[$MOVIE_ID]}" \
+  "http://127.0.0.1:$RADARR_B_PORT/api/v3/command")
 # Radarr pretty-prints its JSON — `"id": 1`, with a space after the colon —
 # which the first live run of this script did not account for and silently
 # extracted nothing.
 command_id=$(sed -n 's/.*"id":[[:space:]]*\([0-9]*\).*/\1/p' <<<"$command_response" | head -n1)
 if [[ -z $command_id ]]; then
-    echo "error: radarr-b did not accept the MoviesSearch command: $command_response" >&2
-    exit 1
+  echo "error: radarr-b did not accept the MoviesSearch command: $command_response" >&2
+  exit 1
 fi
 
 printf 'waiting for radarr-b'"'"'s automatic search to complete'
 search_deadline=$((SECONDS + 120))
 while true; do
-    status_body=$(curl -sf -H "X-Api-Key: $RADARR_B_KEY" \
-        "http://127.0.0.1:$RADARR_B_PORT/api/v3/command/$command_id" || true)
-    status=$(sed -n 's/.*"status":[[:space:]]*"\([a-z]*\)".*/\1/p' <<<"$status_body" | head -n1)
-    [[ $status == completed ]] && break
-    if [[ $status == failed ]] || ((SECONDS > search_deadline)); then
-        echo " — did not complete (last status: ${status:-unknown})"
-        echo "$status_body" >&2
-        exit 1
-    fi
-    printf .
-    [[ -t 1 ]] || printf '\n'
-    sleep 3
+  status_body=$(curl -sf -H "X-Api-Key: $RADARR_B_KEY" \
+    "http://127.0.0.1:$RADARR_B_PORT/api/v3/command/$command_id" || true)
+  status=$(sed -n 's/.*"status":[[:space:]]*"\([a-z]*\)".*/\1/p' <<<"$status_body" | head -n1)
+  [[ $status == completed ]] && break
+  if [[ $status == failed ]] || ((SECONDS > search_deadline)); then
+    echo " — did not complete (last status: ${status:-unknown})"
+    echo "$status_body" >&2
+    exit 1
+  fi
+  printf .
+  [[ -t 1 ]] || printf '\n'
+  sleep 3
 done
 echo " ok"
 
@@ -461,28 +461,28 @@ echo " ok"
 #    script.
 printf 'waiting for the file to land on instance B'"'"'s disk'
 transfer_deadline=$((SECONDS + 60))
-while ! find "$STATE/b/downloads" -type f 2>/dev/null | grep -q .; do
-    if ((SECONDS > transfer_deadline)); then
-        echo " — gave up after 60s"
-        echo "nothing under $STATE/b/downloads yet — Radarr grabbed and handed" >&2
-        echo "the release to qbittorrent-b, but the torrent transfer itself" >&2
-        echo "has not landed a file. qbittorrent-b's own torrent list:" >&2
-        # From inside the container, over its own "localhost" — qBittorrent
-        # validates the Host header against how it was addressed, so the
-        # same login from the host's published port answers 401 regardless
-        # of credentials (cost real time to work out once already).
-        # shellcheck disable=SC2016
-        "${COMPOSE[@]}" exec -T -e QBIT_PW="$QBIT_B_PW" qbittorrent-b sh -c '
+while ! find "$STATE/b/downloads" -type f 2>/dev/null | grep . >/dev/null; do
+  if ((SECONDS > transfer_deadline)); then
+    echo " — gave up after 60s"
+    echo "nothing under $STATE/b/downloads yet — Radarr grabbed and handed" >&2
+    echo "the release to qbittorrent-b, but the torrent transfer itself" >&2
+    echo "has not landed a file. qbittorrent-b's own torrent list:" >&2
+    # From inside the container, over its own "localhost" — qBittorrent
+    # validates the Host header against how it was addressed, so the
+    # same login from the host's published port answers 401 regardless
+    # of credentials (cost real time to work out once already).
+    # shellcheck disable=SC2016
+    "${COMPOSE[@]}" exec -T -e QBIT_PW="$QBIT_B_PW" qbittorrent-b sh -c '
             curl -sf -c /tmp/qbit-cookie \
                 --data-urlencode "username=admin" --data-urlencode "password=$QBIT_PW" \
                 -H "Referer: http://localhost:8080" "http://localhost:8080/api/v2/auth/login" >/dev/null &&
             curl -sf -b /tmp/qbit-cookie "http://localhost:8080/api/v2/torrents/info"
         ' >&2 || echo "  (could not reach qbittorrent-b's API to report its state)" >&2
-        break
-    fi
-    printf .
-    [[ -t 1 ]] || printf '\n'
-    sleep 3
+    break
+  fi
+  printf .
+  [[ -t 1 ]] || printf '\n'
+  sleep 3
 done
 echo " done"
 

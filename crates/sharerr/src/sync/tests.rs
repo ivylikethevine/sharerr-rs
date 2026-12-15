@@ -560,6 +560,14 @@ async fn harness(series_json: Option<Value>, seeding: SeedingConfig) -> Harness 
 }
 
 impl Harness {
+    /// A folder beside the library, inside the harness's temp dir, for files
+    /// that stand in for media the operator keeps elsewhere.
+    fn elsewhere(&self) -> PathBuf {
+        let dir = self.library.root.join("elsewhere");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
     /// A second syncer over the same store, client and tracker, with a
     /// different `[seeding]` — what a settings save produces in production,
     /// where `ServeState::invalidate` rebuilds the syncer from the new config.
@@ -944,7 +952,7 @@ async fn a_dry_run_does_not_stamp_an_unstamped_row() {
 async fn a_torrent_sharerr_built_records_no_recovered_trackers() {
     let h = tagged_harness().await;
     h.syncer.run(false).await.unwrap();
-    let elsewhere = a_real_torrent(h.library.root.parent().unwrap(), "elsewhere.mkv");
+    let elsewhere = a_real_torrent(&h.elsewhere(), "elsewhere.mkv");
     for torrent in &mut h.qbit.state.lock().unwrap().torrents {
         torrent.data.clone_from(&elsewhere);
     }
@@ -1619,7 +1627,7 @@ async fn a_pre_existing_torrent_is_reused_rather_than_duplicated() {
 
     // A single-file torrent already seeding one of the files. Detection should
     // catch this on the cheap pass, straight from `content_path`.
-    let theirs = a_real_torrent(h.library.root.parent().unwrap(), "theirs.mkv");
+    let theirs = a_real_torrent(&h.elsewhere(), "theirs.mkv");
     let their_hash = sharerr_torrent::Torrent::read_from_bytes(&theirs)
         .unwrap()
         .info_hash();
@@ -1749,7 +1757,7 @@ async fn an_adoption_from_before_trackers_were_recorded_recovers_them() {
 /// Give the client an exportable torrent of its own over file 501, announcing
 /// to [`FOREIGN_ANNOUNCE`], and return its hash.
 fn adopt_one(h: &Harness) -> String {
-    let theirs = a_real_torrent(h.library.root.parent().unwrap(), "theirs.mkv");
+    let theirs = a_real_torrent(&h.elsewhere(), "theirs.mkv");
     let hash = sharerr_torrent::Torrent::read_from_bytes(&theirs)
         .unwrap()
         .info_hash();
@@ -1795,7 +1803,7 @@ async fn a_file_inside_a_pre_existing_season_pack_is_detected() {
     {
         let mut state = h.qbit.state.lock().unwrap();
         state.torrents.push(AddedTorrent::preexisting_exportable(
-            a_real_torrent(h.library.root.parent().unwrap(), "season-pack.mkv"),
+            a_real_torrent(&h.elsewhere(), "season-pack.mkv"),
             QBIT_PREFIX,
             &[
                 "Lanternwick Hollow/Season 02/lanternwick.s02e01.mkv",

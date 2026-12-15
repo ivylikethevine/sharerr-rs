@@ -180,7 +180,7 @@ peer_runs_sharerr() {
   curl -sf -b "/tmp/sharerr-mesh-cookies-$node" "http://127.0.0.1:$port/peers" |
     tr -d '\n' |
     grep -oP "class=\"peer-name\">\s*$label\s*</td>.*?</tr>" |
-    grep -q '✓'
+    grep '✓' >/dev/null
 }
 
 # Configure the outbound half of a friendship: where their sharerr is, and
