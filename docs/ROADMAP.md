@@ -50,10 +50,13 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
   build runs without an incremental cache, to cut the size of `target/`.
   Neither the disk saving nor the effect on build and mutant times (5) is
   measured.
-- No script pipes into `grep -q` (SC2337, new in shellcheck 0.12.0): the
-  mesh peer check and the two-instance file wait discard plain `grep`'s
-  output instead. shellcheck 0.11.0 passes both; 0.12.0 was not run here, and
-  the shared CI files' sync is its first run on them.
+- No script or workflow pipes into `grep -q` (SC2337, new in shellcheck
+  0.12.0): the mesh peer check and the two-instance file wait discard plain
+  `grep`'s output instead, and the two tag-format checks (`docker.yml`'s gate,
+  `docker-image.yml`'s version step) read a here-string. Under 0.12.0 the
+  shared CI files' sync passed the shellcheck step and failed actionlint on
+  those two checks alone; the here-string form has not yet run under 0.12.0
+  in a workflow.
 - The sync tests make their stand-in media in a folder beside the library,
   inside the harness's temp dir, not in `$TMPDIR` itself; the 130 `sync::`
   tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
