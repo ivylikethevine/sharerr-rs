@@ -55,9 +55,10 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
 
 ## Order of work
 
-- The items under Now: 126 before the next mutation sitting, 4, which
-  publishes outside the repo and so starts on the maintainer's word, and 5 a
-  phase at a time.
+- The items under Now: 129 before the shared CI files' sync that brings
+  shellcheck 0.12.0 is marked ready, 126 before the next mutation sitting, 4,
+  which publishes outside the repo and so starts on the maintainer's word,
+  and 5 a phase at a time.
 - 6, 10 to 20, 29 to 106 and 115 to 125 once their decisions are made; 7
   once Prowlarr allows it.
 - The items under Later are not scheduled.
@@ -126,6 +127,17 @@ Tooling:
      check, and lead that README, `docs/LIGHTHOUSE.md` and CONTRIBUTING with
      OpenTofu, Terraform still named as working. The directory's name, the
      provider pins and dependabot's `terraform` ecosystem stay as they are.
+129. **Two test-bed scripts pipe into `grep -q`, for shellcheck 0.12.0.**
+     Small. shellcheck 0.12.0 adds SC2337, a warning for a `grep -q` that
+     reads a pipe under `pipefail`: `grep` leaves at its first match, the
+     writer can take a SIGPIPE, and the pipeline then fails. Over this tree
+     on 2026-12-15 it reports two where 0.11.0, the pin, reports none: the
+     peer check in `scripts/run_docker_tests_mesh.sh` and the wait for a
+     landed file in `scripts/run_docker_tests_two_instance.sh`. No other new
+     check fires. The pin moves with the shared CI files' sync, and that pull
+     request fails `scripts/check.sh shellcheck` until both read their input
+     another way: `grep` with its output discarded, a here-string, or
+     `< <(cmd)`.
 
 ## On hold
 
