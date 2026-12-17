@@ -13,65 +13,40 @@ attached.
 
 ## Where it stands
 
-As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
+Verified:
 
-- The `sharerr-store` simplification pass and the docs corrections are
-  committed (950e3ce) and merged to `main` (#178), not yet tagged.
-  `cargo test --workspace --all-features` passed on them (1,782 tests); seven
-  held-back items wait under On hold (14 to 20). `url` 2.5.9 in `Cargo.lock`
-  clears RUSTSEC-2026-0592.
-- `sync/mod.rs` is done, in three 5a sittings of 42 or 43 mutants, each
-  about 40 minutes at `-j 2` (8CPU/15GB). Each left two survivors, killed by
-  tests in `sync/tests.rs`: the `MediaSource::Directory` test in
-  `Syncer::discover`, `SyncReport::to_summary`'s `unshared` sum and
-  `has_problems`' `failed` check, and the dry-run and sharerr-built guards
-  in `Syncer::watch` and `confirm_live`. `sync/seed.rs` is done too, in two
-  sittings of 46: a test of a friend's hybrid torrent kills the two
-  survivors in `fetch_from_friend`; the rest are equivalent or a size cap
-  (`docs/TESTING.md`). `library.rs` is done in two sittings of 41 and 42,
-  with six tests killing 11 survivors, and `tracker.rs` in one of 38, so 5a
-  is done; 5b is next. Each mutation
-  copy now builds inside itself: a build-dir outside the workspace had kept
-  2.6 GB per run, 74 GB in all.
-- Items 12 and 27 to 31 are committed on `dev` (f90fa7f). The torrent-client
-  probe reports a rejected key and an unreachable host as what they are, core
-  refuses an advertised host that is not a bare host, a disabled `[gluetun]`
-  no longer stands in for an address, Topology dials the live feed address,
-  the dashboard's next sync uses the floored interval, and `.wide .wide` is
-  gone. `scripts/check.sh fmt clippy test doc` passes (8CPU/15GB); the full
-  `scripts/check.sh` (msrv, coverage) was not run on it.
-- The public lighthouse is live at `https://lighthouse.edenlabs.dev` (its
-  health route answered on 2026-11-20) and is named in `docs/LIGHTHOUSE.md`
-  and the README.
-- The theme toggle's empty phone-width state is fixed (the toggle is exempt
-  from the 32rem rule hiding bar glyphs); it has not been seen in a narrow
-  preview.
-- The dev profile builds dependencies with line tables only, and the coverage
-  build runs without an incremental cache, to cut the size of `target/`.
-  Neither the disk saving nor the effect on build and mutant times (5) is
-  measured.
-- No script or workflow pipes into `grep -q` (SC2337, new in shellcheck
-  0.12.0): the mesh peer check and the two-instance file wait discard plain
-  `grep`'s output instead, and the two tag-format checks (`docker.yml`'s gate,
-  `docker-image.yml`'s version step) read a here-string. Under 0.12.0 the
-  shared CI files' sync passed the shellcheck step and failed actionlint on
-  those two checks alone; with the here-string form in, `CI` and `Docker`
-  passed on `main` on 2026-12-15.
-- The sync tests make their stand-in media in a folder beside the library,
-  inside the harness's temp dir, not in `$TMPDIR` itself; the 130 `sync::`
-  tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
+- The `sharerr-store` simplification pass passed
+  `cargo test --workspace --all-features` (1,782 tests). `url` 2.5.9 in
+  `Cargo.lock` clears RUSTSEC-2026-0592.
+- Mutation phase 5a: every survivor worth killing in `sync/mod.rs`,
+  `sync/seed.rs`, `library.rs` and `tracker.rs` is killed, and what is left is
+  recorded in `docs/TESTING.md`. Each mutation copy builds inside itself.
+- Items 12 and 27 to 31: `scripts/check.sh fmt clippy test doc` passes
+  (8CPU/15GB).
+- No script or workflow pipes into `grep -q` (SC2337, shellcheck 0.12.0); the
+  two tag-format checks read a here-string, and `CI` and `Docker` passed on
+  `main` with them.
+- The sync tests make their stand-in media inside the harness's temp dir: the
+  130 `sync::` tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
 - `scripts/check.sh --fast terraform` passes, `tofu fmt -check` and
-  `tofu validate` over all five lighthouse modules included, with OpenTofu
-  1.12.6; the pinned 1.13.11 was not run here.
-- Open questions: who may call the local hooks (6), and the held-back
-  simplifications (10 to 20, 29 to 106, 115 to 125).
+  `tofu validate` over all five lighthouse modules included, on OpenTofu
+  1.12.6. `tools.txt` pins `tofu` and `ci.yml` installs it.
+
+Not done or not run:
+
+- The full `scripts/check.sh` (msrv, coverage) on items 12 and 27 to 31.
+- The pinned OpenTofu 1.13.11, locally or in `ci.yml`'s terraform step.
+- The theme toggle's phone-width fix has not been seen in a narrow preview.
+- The disk saving of line-tables-only dependencies and the uncached coverage
+  build, and their effect on build and mutant times (5), are not measured.
+
+Open questions: who may call the local hooks (6), and the held-back
+simplifications (10 to 20, 29 to 106, 115 to 125).
 
 ## Order of work
 
-- The items under Now: 126 before the next mutation sitting, 128 with the
-  shared CI files' sync that brings its pin, 4,
-  which publishes outside the repo and so starts on the maintainer's word,
-  and 5 a phase at a time.
+- The items under Now: 4, which publishes outside the repo and so starts on
+  the maintainer's word, and 5 a phase at a time.
 - 6, 10 to 20, 29 to 106 and 115 to 125 once their decisions are made; 7
   once Prowlarr allows it.
 - The items under Later are not scheduled.
@@ -86,20 +61,22 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
    why: [`docs/TESTING.md`](TESTING.md#mutation-testing)). A `sharerr` mutant
    costs about 19 seconds at `-j 4` (16CPU/60GB), measured before the dev
    profile cut dependencies' debug info, because each one runs the crate's
-   whole suite, so a 30-minute sitting covers about 95 mutants. The
-   rest of the crate is 2,173 mutants, about 11.5 hours or 23 sittings, below
-   by phase with counts from `cargo mutants --list -p sharerr` on 2026-11-06
-   (they move with the code; re-list a phase before starting it, then split
-   it by file into sittings of about 95). Each phase records its survivors in
-   `docs/TESTING.md` and kills only the ones whose behaviour matters;
-   `MUTANTS_ARGS` takes `-p` for a crate, `--file` for a file, and `--iterate`
-   to re-test only the last run's survivors after adding tests.
-   - 5a. Sync, done in eight sittings: `sync/mod.rs` (128), `sync/seed.rs`
-     (92), `library.rs` (83), `tracker.rs` (38). On
-     8CPU/15GB at `-j 2` a mutant here costs about 56 seconds, against a
-     109-second suite, so an hour covers about 60.
-   - 5b. Items and settings, 350 (4): `web/items/mod.rs` (164),
-     `web/settings/mod.rs` (134), `web/config_io/mod.rs` (52).
+   whole suite, so a 30-minute sitting covers about 95 mutants; after it, 5b's
+   first sitting ran 52 in 13 minutes at `-j 4` (16CPU/60GB), about 15
+   seconds each. On 8CPU/15GB at `-j 2` one cost about 56 seconds in 5a,
+   against a 109-second suite, so an hour covers about 60. 5a (sync) is done.
+   The rest of the crate is 1,781 mutants, about 9.4 hours or 19 sittings at
+   19 seconds, below by phase with counts from
+   `cargo mutants --list -p sharerr` taken before 5a (they move with the code;
+   re-list a phase before starting it, then split it by file into sittings of
+   about 95). Each phase records its survivors in `docs/TESTING.md` and kills
+   only the ones whose behaviour matters. A sitting starts as
+   `bash scripts/scratch/mutants.sh ARGS`, which `.claude/settings.json` allows
+   and runs outside the agent sandbox, whose loopback limits fail wiremock
+   tests; its arguments take `-p` for a crate, `--file` for a file, and
+   `--iterate` to re-test only the last run's survivors after adding tests.
+   - 5b. Items and settings, 298 left (3): `web/items/mod.rs` (164),
+     `web/settings/mod.rs` (134); `web/config_io/mod.rs` is done.
    - 5c. Friends, 415 (5): `web/topology/mod.rs` (203), `web/peers.rs` (121),
      `gossip.rs` (48), `pairing.rs` (33), `catalog.rs` (10).
    - 5d. Feeds and diagnostics, 350 (4): `torznab/mod.rs` (119),
@@ -109,27 +86,6 @@ As of 2026-11-27, branch `dev`, level with `main`, latest tag v0.2.6.
      `state.rs` (82), `commands/preview.rs` (71), `notify.rs` (61),
      `commands/serve.rs` (54), `metrics.rs` (43), `gluetun.rs` (33).
    - 5f. The rest, 283 (3): the 21 files under 35 mutants each.
-
-For running 5's sittings:
-
-126. **Mutation runs start without an approval prompt.** Small. A sitting runs
-     outside the agent sandbox, which refuses some loopback connections the
-     wiremock tests need, so each launch waits on a permission prompt and an
-     unattended sitting stalls there. An allow rule cannot match a leading
-     `MUTANTS_ARGS=`, so `scripts/scratch/mutants.sh` takes cargo-mutants'
-     arguments as its own; what is left is the allow rule and sandbox
-     exclusion for `bash scripts/scratch/mutants.sh *` in
-     `.claude/settings.json`, and a first sitting started through it.
-
-Tooling:
-
-128. **OpenTofu checks the lighthouse modules.** Small. Done in the tree:
-     `scripts/check.sh terraform` and `ci.yml` run `tofu fmt` and
-     `tofu validate`, `.tool-versions` names OpenTofu, and the modules'
-     README, `docs/LIGHTHOUSE.md` and CONTRIBUTING lead with it. Waits on the
-     shared CI files' sync to replace the `terraform` row of `tools.txt` with
-     the `tofu` pin, and lands with or after it: before it, `tools: tofu` has
-     no row to install.
 
 ## On hold
 

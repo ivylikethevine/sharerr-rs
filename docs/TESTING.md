@@ -322,6 +322,13 @@ Survivors left on purpose after each crate's last run, at `-j 4`
 - **`sharerr`, `tracker.rs`**: 38 mutants in 39 minutes at `-j 2`
   (8CPU/15GB) against a 109-second baseline suite; 30 caught, 5 unviable,
   none left.
+- **`sharerr`, `web/config_io/mod.rs`**: 52 mutants in 13 minutes at `-j 4`
+  (16CPU/60GB) against a 43-second baseline suite; 33 caught, 13 unviable, 6
+  left. Equivalent: `header()` to `Default::default()` (a default `Table` is
+  already not implicit, so `a_missing_table_is_created_as_a_header` still
+  sees `[sonarr]`). Left: the five constant maps in place of `env_overrides`,
+  the memoised read of the process environment around the tested
+  `collect_overrides`.
 
 ## Benchmarks and fuzzing
 
