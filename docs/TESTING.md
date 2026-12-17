@@ -185,7 +185,23 @@ out of the report with one `--ignore-filename-regex`: `sharerr-testkit` and
 method no test reaches is not an uncovered product line, so a new double
 belongs in `test_support.rs`, not beside the tests that use it. The floor sits a few points under the measured figure, so an
 ordinary change does not trip it and a real drop does; raise it as coverage
-rises, and write down the reason in the PR that ever lowers it.
+rises, and write down the reason in the PR that ever lowers it. A test
+module kept in a sibling `tests.rs` has no row of its own; its parent's row
+counts product code only.
+
+**A local figure that cannot be right is stale build output, not the
+code.** `target/llvm-cov-target/` outlives toolchain updates and a move of
+Cargo's build directory (`build.build-dir`), and the report reads every
+instrumented binary it finds:
+
+- `llvm-profdata merge` failing with `raw profile version mismatch` means
+  profiles from an older toolchain are still there.
+- A file's row counting more instrumented lines than the file has, far
+  under its usual figure, means test binaries built from an older tree are
+  read beside the current ones, their line maps laid over today's source.
+
+`cargo llvm-cov clean` removes both; `--workspace` clears the profiles but
+leaves the old binaries. Then rerun `scripts/check.sh coverage`.
 
 This covers tier 1 only, on two paths:
 

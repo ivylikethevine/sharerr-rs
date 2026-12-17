@@ -591,7 +591,7 @@ mod tests {
     /// which `into_make_service_with_connect_info` supplies in the real
     /// server. Driving the router directly with `.oneshot` skips that, and
     /// the extractor then fails with a 500 that looks like a handler bug —
-    /// see `tracker.rs`'s `get` test helper for the same trap. Every test
+    /// see `tracker/tests.rs`'s `get` helper for the same trap. Every test
     /// that POSTs to `/login` or `/setup` and expects to reach the handler
     /// needs this.
     fn insert_connect_info(request: &mut Request<Body>) {
@@ -1000,7 +1000,7 @@ mod tests {
             .unwrap();
         // `throttle_unauthenticated_posts` needs the connection's address,
         // which `into_make_service_with_connect_info` supplies in the real
-        // server — see `tracker.rs`'s `get` helper for the same trap.
+        // server — see `tracker/tests.rs`'s `get` helper for the same trap.
         insert_connect_info(&mut request);
         let response = send(app, request).await;
 
