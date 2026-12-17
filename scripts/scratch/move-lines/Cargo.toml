@@ -1,0 +1,8 @@
+[package]
+name = "move-lines"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Not a member of the repo's workspace: a standalone scratch tool.
+[workspace]

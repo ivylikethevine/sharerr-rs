@@ -841,7 +841,7 @@ mod tests {
     /// this — and the failure test beside it — are what's left: the actual
     /// resolve attempt once both guards are past. That needs a real vault
     /// holding the target's API key, which means `SHARERR_MASTER_KEY` in the
-    /// process env — see `gossip.rs`'s tests for why that requires a `Jail`
+    /// process env — see `gossip/tests.rs` for why that requires a `Jail`
     /// (clears/serializes the env) and a `#[test]` driving its own runtime
     /// rather than `#[tokio::test]`, which would already hold one on this
     /// thread.

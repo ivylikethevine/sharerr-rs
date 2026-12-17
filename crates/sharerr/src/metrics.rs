@@ -966,7 +966,7 @@ mod tests {
     /// Both endpoints against a state whose vault genuinely opens, with
     /// `metrics.enabled = true` and `store` a hook to seed the vault before
     /// the first request caches what it found. Same `Jail` reasoning as
-    /// `tracker.rs`'s `with_open_vault`: `Jail` scopes the master key to this
+    /// `tracker/tests.rs`'s `with_open_vault`: `Jail` scopes the master key to this
     /// closure and serialises against every other Jail test in the binary.
     fn with_open_vault<F, Fut>(store: impl FnOnce(&mut sharerr_store::Vault), body: F)
     where
