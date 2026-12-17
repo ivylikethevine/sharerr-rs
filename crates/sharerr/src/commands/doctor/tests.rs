@@ -12,7 +12,7 @@ use crate::test_support::vault_in;
 // process env var — see CLAUDE.md's "no tier-1 fixture opens a real vault".
 // Everything below that takes `Option<&Vault>`/`&Vault` directly, rather than
 // deriving it internally, is tested against a vault built the way
-// `gossip.rs`'s and `sync/tests.rs`'s tests do: a local key that never
+// `gossip/tests.rs` and `sync/tests.rs` do: a local key that never
 // touches the process env.
 
 // ----------------------------------------------------------------- helpers

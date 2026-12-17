@@ -7,11 +7,12 @@
   ],
   "permissions": {
     "allow": [
-      "Bash(cargo *)"
+      "Bash(cargo *)",
+      "Bash(bash scripts/scratch/mutants.sh *)"
     ]
   },
   "sandbox": {
-    "excludedCommands": ["cargo *"],
+    "excludedCommands": ["cargo *", "bash scripts/scratch/mutants.sh *"],
     "filesystem": {
       "allowRead": ["~/.local/share/rustup"]
     }
