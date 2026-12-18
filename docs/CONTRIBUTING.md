@@ -57,10 +57,9 @@ place. `--fast` compiles nothing, `--lint` adds the checks that compile or
 scan without running the tests, and the default (`--all`) adds the tests,
 the MSRV check and the coverage floor; `--list` prints each group's checks,
 and the script's header says which CI job runs each. `scripts/check.sh
-<check>...` runs just those. `--install` fetches every tool the script uses
-from its sha256-pinned row in `.github/actions/setup-tool/tools.txt` into
-`target/ci-tools/` (no sudo), and runs `npm ci --prefix .github` for
-markdownlint and prettier.
+<check>...` runs just those. `--install` runs `mise install`, which installs
+every CI tool at the version and checksum `.config/mise/mise.lock` holds (no
+sudo), and `npm ci --prefix .github` for markdownlint and prettier.
 
 Four things about it are easy to get wrong:
 
@@ -137,8 +136,8 @@ decides whether anything but Markdown and the shared CI files and lint configs
 changed; a PR touching only those shows
 few checks, by design. Inside `quick lint`, `cargo-deny` runs only when a
 manifest, `Cargo.lock` or `deny.toml` changed (`advisories.yml` reports a new
-advisory against a tree nobody touched), and OpenTofu only when the lighthouse modules, a
-`.github/actions/setup-tool` or `setup-tools` file or `scripts/check.sh` changed. Everything
+advisory against a tree nobody touched), and OpenTofu only when the lighthouse modules, the
+mise list or lock, `.github/actions/setup-tools` or `scripts/check.sh` changed. Everything
 runs on every push to `main` and every PR, except a draft PR: `ci.yml`,
 `codeql.yml`, `docker.yml` and `release-note.yml` skip every job until the PR
 is marked ready for review, which starts a full run.
@@ -200,13 +199,14 @@ same way. `codeql.yml` runs on every push to `main` and weekly as well as on
 PRs.
 
 The third-party tools these jobs run that dependabot cannot see each install
-from a sha256-pinned row in `.github/actions/setup-tool/tools.txt`, the one
-roster. markdownlint and prettier come
+at the version and checksum `.config/mise/mise.lock` holds, a lock the shared
+CI keeps current. markdownlint and prettier come
 from `.github/package-lock.json`. Dependabot opens no version-update pull
 request (`.github/dependabot.yml` sets each ecosystem's limit to 0):
-`tool-versions.yml` reports when a tool, an action SHA, an image digest, a
-crate, an npm package or a Terraform provider falls behind, and each bump is
-a hand edit made from its tracking issue.
+`tool-versions.yml` reports when an inline pin, an action SHA, an image
+digest, a crate, an npm package or a Terraform provider falls behind, and
+each bump is a hand edit made from its tracking issue; the mise lock's CI
+tools move with the shared CI's sync.
 
 Every job in every workflow starts with `step-security/harden-runner`, in
 `audit` mode except eight jobs that `block` egress to an allowlist:

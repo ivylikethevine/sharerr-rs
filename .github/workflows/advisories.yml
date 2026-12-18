@@ -53,7 +53,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # the tools.txt pin ci.yml's audit gate runs; the advisory database is
+      # the mise lock's version ci.yml's audit gate runs; the advisory database is
       # fetched fresh every run
       - uses: ./.github/actions/setup-tools
         with:

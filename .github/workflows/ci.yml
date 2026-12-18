@@ -97,9 +97,9 @@ jobs:
           - '!.github/actions/apt/**'
           - '!.github/actions/fetch-latest-artifact/**'
           - '!.github/actions/mark-tree/**'
-          - '!.github/actions/setup-tool/**'
           - '!.github/actions/setup-tools/**'
           - '!.github/actions/upsert-tracking-issue/**'
+          - '!.config/mise/**'
         # What `cargo-deny` reads: the dependency tree and its own policy.
         deps:
           - 'Cargo.lock'
@@ -107,11 +107,11 @@ jobs:
           - 'crates/*/Cargo.toml'
           - 'deny.toml'
         # What the terraform check reads: the modules, and what installs and
-        # runs terraform (the tools.txt pin, the check itself).
+        # runs terraform (the mise lock's version, the check itself).
         terraform:
           - 'docker/deploy/lighthouse/terraform/**'
-          - '.github/actions/setup-tool/**'
           - '.github/actions/setup-tools/**'
+          - '.config/mise/**'
           - 'scripts/check.sh'
 
   # Push-to-main tree dedupe, three jobs. A push to `main` whose tree a green
@@ -263,7 +263,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The tools.txt pins, one shared actions/cache round trip.
+      # The mise lock's versions, one shared actions/cache round trip.
       - id: tools
         uses: ./.github/actions/setup-tools
         with:
@@ -385,7 +385,7 @@ jobs:
         if: ${{ !cancelled() && env.TERRAFORM_CHANGED == 'true' }}
         uses: ./.github/actions/setup-tools
         with:
-          tools: tofu
+          tools: opentofu
 
       - name: Check formatting and validate every module (OpenTofu)
         if: ${{ !cancelled() && steps.terraform-install.outcome == 'success' }}

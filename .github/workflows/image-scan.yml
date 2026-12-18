@@ -66,7 +66,8 @@ jobs:
         with:
           egress-policy: audit
 
-      # only the accepted-risk list, the scan script and the local actions
+      # only the accepted-risk list, the scan script, the local actions and the
+      # mise list and lock setup-tools installs from
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -74,7 +75,8 @@ jobs:
             ${{ matrix.trivyignore }}
             .github/scripts/trivy_scan.sh
             .github/scripts/lib.sh
-            .github/actions/setup-tool/
+            .config/mise/
+            .github/actions/apt/
             .github/actions/setup-tools/
             .github/actions/advisory-note/
           sparse-checkout-cone-mode: false

@@ -3,7 +3,7 @@
 # This repo's additions to ./check_tool_versions.sh, which sources this file
 # before any section runs (see that script's header for the contract).
 
-# Pins written inline in files rather than in tools.txt, one row each:
+# Pins written inline in files rather than in the mise lock, one row each:
 #   name|file-glob|sed-BRE-with-one-\(capture\)|check|tag-prefix
 #
 # cargo-chef   docker/Dockerfile's `cargo install --version`

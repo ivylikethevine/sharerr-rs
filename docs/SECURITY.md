@@ -191,7 +191,8 @@ The assurance case follows from [the threat model](#threat-model):
   `sha-<7>` included, carries signed build provenance and an SPDX SBOM
   checkable with `gh attestation verify`, and `image-scan.yml` re-scans both
   published images weekly. CI itself runs with least-privilege tokens,
-  SHA-pinned actions, sha256-pinned tools (every row of `tools.txt`) and
+  SHA-pinned actions, checksum-pinned tools (every tool of
+  `.config/mise/mise.lock`) and
   lockfile-pinned npm tools (an advisory against one that has no patched
   release is accepted with a reason in `.github/osv-scanner.toml`), and
   `step-security/harden-runner` audits every job's network egress, blocking

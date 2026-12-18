@@ -9,15 +9,15 @@
 #                                     or scans without running the tests
 #   scripts/check.sh --all            --lint, plus tests, MSRV and coverage
 #   scripts/check.sh <check>...       just those checks, in that order
-#   scripts/check.sh --install [...]  first fetch the pinned tools, then run
+#   scripts/check.sh --install [...]  first install the pinned tools, then run
 #   scripts/check.sh --list           print every check and its group
 #   scripts/check.sh --msrv           print Cargo.toml's rust-version
 #
-# --install downloads every tools.txt row this script uses into
-# target/ci-tools/ through .github/actions/setup-tool/install.sh (sha256
-# verified, no sudo) and runs `npm ci` in .github/ for the Markdown tools.
-# target/ci-tools/ goes first on PATH whether or not --install ran, so once
-# fetched the pins win over whatever else is installed.
+# --install runs `mise install`, which installs the CI tools at the versions,
+# URLs and checksums .config/mise/mise.lock holds, and `npm ci` in .github/
+# for the Markdown tools. With mise on PATH, the bin directories of the tools
+# it manages here go first on PATH whether or not --install ran, so once
+# installed the lock's versions win over whatever else is installed.
 #
 # A tool that is missing locally is a skip with a note, not a failure, so a
 # partial toolbox still gets an answer for the rest. Under GitHub Actions a
@@ -53,9 +53,6 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-# shellcheck source=../.github/actions/setup-tool/lib.sh
-source .github/actions/setup-tool/lib.sh
-
 # The line-coverage floor, in percent, for the tier-1 suite. A few points
 # under the measured figure (98.2% when this was set), so an ordinary change
 # does not trip it and a real drop does. Raise it as coverage rises; lowering
@@ -72,15 +69,17 @@ COVERAGE_IGNORE='(^|/)(crates/sharerr-testkit/|crates/sharerr/src/test_support\.
 # Markdown tools come from .github/package-lock.json, not a global install.
 node_bin=.github/node_modules/.bin
 
-tool_dir="$root/target/ci-tools"
-export PATH="$tool_dir:$PATH"
+# mise's bin directories for the tools it manages here, the lock's versions
+# among them, first on PATH; nothing when mise is not installed, or under
+# GitHub Actions, where setup-tools has put the lock's tools on PATH
+if [ "${GITHUB_ACTIONS:-}" != true ] && command -v mise >/dev/null 2>&1; then
+  mise_bins="$(mise bin-paths 2>/dev/null | paste -sd: -)" || mise_bins=""
+  [ -z "$mise_bins" ] || export PATH="$mise_bins:$PATH"
+fi
 
 fast=(fmt shellcheck compose zizmor actionlint workflows links typos markdownlint prettier plan-scan)
 lint=("${fast[@]}" clippy doc deny terraform gitleaks osv)
 all=("${lint[@]}" test msrv coverage)
-
-# Every tools.txt row some check below runs, for --install.
-pinned=(shellcheck lychee typos zizmor actionlint yq cargo-deny gitleaks rg tofu hadolint cargo-llvm-cov cargo-semver-checks cargo-mutants)
 
 in_ci() { [ "${GITHUB_ACTIONS:-}" = true ]; }
 
@@ -100,36 +99,19 @@ _skip() {
   return 3
 }
 
-# _reports_pin <binary> <pin> <verify flags> - the binary's version output
-# (the first three lines of running it with tools.txt's verify flags)
-# mentions the pin, or `--version` does where those flags print something else
-# (rg's report its PCRE2)
-_reports_pin() {
-  local out
-  # shellcheck disable=SC2086 # the verify column is flags, word-split on purpose
-  out="$("$1" $3 2>&1 | head -3)" || true
-  case "$out" in
-  *"$2"*) return 0 ;;
-  esac
-  out="$("$1" --version 2>&1 | head -3)" || true
-  case "$out" in
-  *"$2"*) return 0 ;;
-  *) return 1 ;;
-  esac
-}
-
-# _need <tool> - the tool is on PATH, or skip. A tools.txt tool whose version
-# does not mention the pin gets a note, since its findings may differ from CI's.
+# _need <tool> - the tool is on PATH, or skip. A tool mise manages here whose
+# PATH binary is not the one mise gives for the lock gets a note, since its
+# findings may differ from CI's.
 _need() {
-  local tool="$1" row pin verify
-  if ! command -v "$tool" >/dev/null 2>&1; then
-    _skip "$tool is not installed (scripts/check.sh --install fetches the pinned one)"
+  local tool="$1" have want
+  if ! have="$(command -v "$tool" 2>/dev/null)"; then
+    _skip "$tool is not installed (scripts/check.sh --install installs the lock's)"
     return
   fi
-  row="$(_ci_tool_row "$tool" 2>/dev/null)" || return 0
-  IFS='|' read -r _ pin _ _ verify _ <<<"$row"
-  _reports_pin "$tool" "$pin" "$verify" ||
-    echo "note: $(command -v "$tool") is not the tools.txt pin ($pin); results may differ from CI"
+  ! in_ci && command -v mise >/dev/null 2>&1 || return 0
+  want="$(mise which "$tool" 2>/dev/null)" || return 0
+  [ "$have" = "$want" ] ||
+    echo "note: $have is not the lock's $want; results may differ from CI"
 }
 
 # _need_node <tool> - a Markdown tool from .github/node_modules, or skip
@@ -391,18 +373,14 @@ check_coverage() {
 }
 
 install_tools() {
-  local tool row pin verify
-  mkdir -p "$tool_dir"
-  for tool in "${pinned[@]}"; do
-    row="$(_ci_tool_row "$tool")"
-    IFS='|' read -r _ pin _ _ verify _ <<<"$row"
-    if [ -x "$tool_dir/$tool" ] && _reports_pin "$tool_dir/$tool" "$pin" "$verify"; then
-      echo "install: $tool $pin already in target/ci-tools"
-      continue
-    fi
-    echo "install: $tool $pin"
-    CI_TOOL="$tool" CI_TOOL_BIN_DIR="$tool_dir" .github/actions/setup-tool/install.sh install >/dev/null
-  done
+  if command -v mise >/dev/null 2>&1; then
+    echo "install: mise install (the CI tools at .config/mise/mise.lock's versions)"
+    mise install
+    mise_bins="$(mise bin-paths 2>/dev/null | paste -sd: -)" || mise_bins=""
+    [ -z "$mise_bins" ] || export PATH="$mise_bins:$PATH"
+  else
+    echo "install: no mise on PATH - the CI tools will skip unless installed otherwise" >&2
+  fi
   if command -v npm >/dev/null 2>&1; then
     echo "install: npm ci in .github/ (markdownlint-cli2, prettier)"
     npm ci --prefix .github --ignore-scripts --no-audit --no-fund >/dev/null
