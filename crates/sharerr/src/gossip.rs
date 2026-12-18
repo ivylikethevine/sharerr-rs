@@ -129,26 +129,14 @@ pub(crate) async fn self_record(state: &ServeState) -> Option<EndpointRecord> {
     };
 
     let now = now_epoch();
-    let endpoint = |kind: EndpointKind, base: &url::Url| RecordEndpoint {
-        kind: kind.as_str().to_owned(),
-        addr: sharerr_core::endpoint::base_string(base),
-        observed_at: now,
-    };
-    let mut endpoints = Vec::new();
-    if let Some(base) = state.endpoint().current() {
-        // Tracker and Api share one listener today, so they always carry the
-        // same address; recorded separately so a friend who only understands
-        // one of the two kinds still gets it.
-        endpoints.push(endpoint(EndpointKind::Tracker, &base));
-        endpoints.push(endpoint(EndpointKind::Api, &base));
-    }
-    // Unlike Tracker/Api, Client is genuinely independent. Present only once
-    // `[gluetun_client]` (or some other future source) has actually observed
-    // the torrent client's own address; absent is honest where nothing knows
-    // it, rather than repeating the tracker's address as a guess.
-    if let Some(base) = state.client_endpoint().current() {
-        endpoints.push(endpoint(EndpointKind::Client, &base));
-    }
+    let base_string = |base: url::Url| sharerr_core::endpoint::base_string(&base);
+    // Tracker and Api share one listener, so they carry the same address,
+    // recorded twice so a friend who only understands one kind still gets it.
+    // Client is present only once `[gluetun_client]` has observed the torrent
+    // client's own address, rather than repeating the tracker's as a guess.
+    let base = state.endpoint().current().map(base_string);
+    let client = state.client_endpoint().current().map(base_string);
+    let endpoints = sharerr_lighthouse::instance_endpoints(base.as_deref(), client.as_deref(), now);
 
     match identity.sign_record(endpoints, now) {
         Ok(record) => Some(record),

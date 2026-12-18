@@ -873,15 +873,11 @@ impl Syncer {
             // `probe` reads the file, which is blocking work on a runtime whose
             // other tasks are HTTP requests to Sonarr and qBittorrent. Off-thread
             // rather than stalling the executor for the length of a disk read.
+            // The probe turns a backend's panic into `None` itself.
             let probed = tokio::task::spawn_blocking(move || sharerr_probe::probe(&paths.sharerr))
                 .await
-                .unwrap_or_else(|err| {
-                    // The probe backends parse untrusted container headers; a
-                    // panic in one is a bug in a dependency, not a reason to fail
-                    // an item that is otherwise perfectly shareable.
-                    tracing::warn!(error = %err, "media probe panicked — continuing without it");
-                    None
-                });
+                .ok()
+                .flatten();
             if probed.is_some() {
                 item.to_mut().media = probed;
             }

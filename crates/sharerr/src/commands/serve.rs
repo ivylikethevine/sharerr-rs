@@ -228,27 +228,22 @@ pub(crate) async fn import_peers(state: &ServeState) {
         }
     };
 
+    // Checked before anything is imported, so a vault that will not open
+    // leaves the whole block for the next start rather than half of it.
     let needs_vault = peers.iter().any(|peer| peer.gossip_key.is_some());
-    let mut vault = if needs_vault {
-        match state.open_vault().await {
-            Ok(vault) => Some(vault),
-            Err(reason) => {
-                tracing::error!(
-                    error = %reason,
-                    count = peers.len(),
-                    "sharerr.toml carries a [[peers]] bootstrap block with a gossip key, but \
-                     the vault could not be opened — leaving it in place to retry on the next start"
-                );
-                return;
-            }
-        }
-    } else {
-        None
-    };
+    if needs_vault && let Err(reason) = state.open_vault().await {
+        tracing::error!(
+            error = %reason,
+            count = peers.len(),
+            "sharerr.toml carries a [[peers]] bootstrap block with a gossip key, but \
+             the vault could not be opened — leaving it in place to retry on the next start"
+        );
+        return;
+    }
 
     let mut imported = 0usize;
     for peer in &peers {
-        match import_one_peer(&store, vault.as_mut(), peer).await {
+        match import_one_peer(state, &store, peer).await {
             Ok(()) => imported += 1,
             Err(reason) => {
                 tracing::warn!(
@@ -283,8 +278,8 @@ pub(crate) async fn import_peers(state: &ServeState) {
 /// this instance can never be restored, only reissued — then apply whatever
 /// of the rest was supplied.
 async fn import_one_peer(
+    state: &ServeState,
     store: &sharerr_store::Store,
-    vault: Option<&mut sharerr_store::Vault>,
     peer: &sharerr_core::config::PeerImport,
 ) -> anyhow::Result<()> {
     let key = crate::secrets::random_hex(crate::secrets::KEY_BYTES)
@@ -305,12 +300,13 @@ async fn import_one_peer(
     }
 
     if let Some(key) = present(&peer.gossip_key) {
-        let vault =
-            vault.ok_or_else(|| anyhow::anyhow!("no vault handle available for a gossip key"))?;
-        vault.put(
-            &sharerr_core::config::secret_keys::peer_gossip_key(created.id),
-            &secrecy::SecretString::from(key.to_owned()),
-        )?;
+        state
+            .set_outbound_key(
+                created.id,
+                Some(secrecy::SecretString::from(key.to_owned())),
+            )
+            .await
+            .map_err(anyhow::Error::msg)?;
     }
 
     if let Some(addr) = present(&peer.last_addr) {

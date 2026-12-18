@@ -86,14 +86,39 @@ use utoipa_axum::routes;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[schema(as = LighthouseRecordEndpoint)]
 pub struct RecordEndpoint {
-    /// What is reachable there. `tracker` is the only kind in use.
+    /// What is reachable there: `tracker`, `api` or `client`.
     #[schema(example = "tracker")]
     pub kind: String,
-    /// `host:port`, as the peer sees its own reachable address.
-    #[schema(example = "203.0.113.7:41234")]
+    /// The URL base, as the peer sees its own reachable address.
+    #[schema(example = "http://203.0.113.7:41234")]
     pub addr: String,
     /// Unix seconds at which the reporter last confirmed this address.
     pub observed_at: i64,
+}
+
+/// The endpoints an instance describes itself by: its tracker and API at
+/// `base`, which one listener serves, and its torrent client at `client`.
+/// One definition for a real record and a decoy, so a prober cannot tell
+/// them apart by shape.
+pub fn instance_endpoints(
+    base: Option<&str>,
+    client: Option<&str>,
+    observed_at: i64,
+) -> Vec<RecordEndpoint> {
+    let endpoint = |kind: &str, addr: &str| RecordEndpoint {
+        kind: kind.to_owned(),
+        addr: addr.to_owned(),
+        observed_at,
+    };
+    let mut endpoints = Vec::new();
+    if let Some(base) = base {
+        endpoints.push(endpoint("tracker", base));
+        endpoints.push(endpoint("api", base));
+    }
+    if let Some(client) = client {
+        endpoints.push(endpoint("client", client));
+    }
+    endpoints
 }
 
 /// One peer's self-described endpoints, signed by them.
@@ -394,7 +419,7 @@ impl LighthouseState {
             }
         };
         let addr = format!(
-            "{}.{}.{}.{}:{}",
+            "http://{}.{}.{}.{}:{}",
             octet(addr_bytes[0]),
             addr_bytes[1],
             addr_bytes[2],
@@ -421,11 +446,7 @@ impl LighthouseState {
 
         EndpointRecord {
             pubkey,
-            endpoints: vec![RecordEndpoint {
-                kind: "tracker".to_owned(),
-                addr,
-                observed_at: signed_at,
-            }],
+            endpoints: instance_endpoints(Some(&addr), None, signed_at),
             signed_at,
             signature: hex::encode(signature),
         }
@@ -902,6 +923,23 @@ mod tests {
             "a decoy signed at {} does not look recent",
             first.signed_at
         );
+    }
+
+    /// A decoy carries the endpoints a real instance reports: the same kinds,
+    /// in the same order, each an `http://` base, observed when it was signed.
+    #[test]
+    fn a_decoy_has_the_shape_of_a_real_instance_record() {
+        let decoy = state().lookup(&hash_key("nobody"));
+        let real = instance_endpoints(Some("http://203.0.113.9:8477"), None, decoy.signed_at);
+
+        let kinds = |endpoints: &[RecordEndpoint]| -> Vec<String> {
+            endpoints.iter().map(|e| e.kind.clone()).collect()
+        };
+        assert_eq!(kinds(&decoy.endpoints), kinds(&real));
+        for endpoint in &decoy.endpoints {
+            assert!(endpoint.addr.starts_with("http://"), "{}", endpoint.addr);
+            assert_eq!(endpoint.observed_at, decoy.signed_at);
+        }
     }
 
     #[test]

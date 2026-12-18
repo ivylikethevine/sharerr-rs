@@ -20,32 +20,34 @@ use crate::QbitClient;
 use crate::error::QbitError;
 
 impl QbitClient {
-    /// Translate a qBittorrent error into the shared shape.
-    ///
-    /// The two predicates this crate already exposes are exactly the distinction the
-    /// shared error preserves, so nothing is lost: an unreachable service and a
-    /// rejected password stay apart, and everything else becomes an API error carrying
-    /// the original text.
-    fn translate(&self, err: QbitError) -> ClientError {
-        let kind = ClientKind::QBittorrent;
-        if err.is_auth_failure() {
-            return ClientError::AuthRejected { kind };
-        }
-        if err.is_unreachable() {
-            return ClientError::Unreachable {
-                kind,
-                url: self.base_url().to_string(),
-                detail: err.to_string(),
-            };
-        }
-        ClientError::Api {
-            kind,
-            detail: err.to_string(),
-        }
-    }
-
     fn lift<T>(&self, result: std::result::Result<T, QbitError>) -> Result<T> {
-        result.map_err(|e| self.translate(e))
+        result.map_err(translate)
+    }
+}
+
+/// Translate a qBittorrent error into the shared shape, variant for variant:
+/// each shared message names the client itself, so each carries only the
+/// detail, and the key rejection's hint comes back from
+/// [`ClientKind::rejection_hint`].
+fn translate(err: QbitError) -> ClientError {
+    let kind = ClientKind::QBittorrent;
+    match err {
+        QbitError::Unreachable { url, detail } => ClientError::Unreachable { kind, url, detail },
+        QbitError::ApiKeyRejected | QbitError::MalformedApiKey => {
+            ClientError::AuthRejected { kind }
+        }
+        QbitError::Status { status, path, body } => ClientError::Api {
+            kind,
+            detail: format!("HTTP {status} from {path}: {body}"),
+        },
+        QbitError::InvalidTorrent { name } => ClientError::Api {
+            kind,
+            detail: format!("the .torrent file for {name} is not valid"),
+        },
+        QbitError::Decode { path, source } => sharerr_client::malformed(kind, &path, source),
+        err @ (QbitError::Url { .. } | QbitError::Client(_)) => {
+            ClientError::Config(err.to_string())
+        }
     }
 }
 

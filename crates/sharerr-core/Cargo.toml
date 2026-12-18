@@ -12,8 +12,9 @@ workspace = true
 
 [dependencies]
 serde = { workspace = true }
-serde_json = { workspace = true }
 thiserror = { workspace = true }
-time = { workspace = true }
 toml_edit = { workspace = true, features = ["serde"] }
 url = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

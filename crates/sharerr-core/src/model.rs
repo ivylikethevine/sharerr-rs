@@ -658,7 +658,7 @@ pub struct SceneMeta {
 impl SceneMeta {
     /// From a studio name and an ISO 8601 date or timestamp
     /// (`2021-03-15T00:00:00Z`), or `None` when either is missing or the date
-    /// does not parse.
+    /// is not a real calendar day.
     pub fn new(studio: &str, released: &str) -> Option<Self> {
         let studio = studio.trim();
         let date = released.get(..10)?;
@@ -666,13 +666,27 @@ impl SceneMeta {
         let year: u16 = parts.next()?.parse().ok()?;
         let month: u8 = parts.next()?.parse().ok()?;
         let day: u8 = parts.next()?.parse().ok()?;
-        let valid = !studio.is_empty() && (1..=12).contains(&month) && (1..=31).contains(&day);
+        let valid = !studio.is_empty() && (1..=days_in_month(year, month)).contains(&day);
         valid.then(|| Self {
             studio: studio.to_owned(),
             year,
             month,
             day,
         })
+    }
+}
+
+/// The number of days in `month` of `year` (Gregorian), or 0 for a month
+/// outside 1 to 12.
+fn days_in_month(year: u16, month: u8) -> u8 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400)) => {
+            29
+        }
+        2 => 28,
+        _ => 0,
     }
 }
 

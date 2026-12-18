@@ -1043,10 +1043,18 @@ mod tests {
         for (studio, date) in [
             ("", "2021-03-05"),
             ("Lanternwick", "2021-13-05"),
+            ("Lanternwick", "2021-02-30"),
+            ("Lanternwick", "2021-02-29"),
+            ("Lanternwick", "1900-02-29"),
+            ("Lanternwick", "2021-04-31"),
+            ("Lanternwick", "2021-03-00"),
             ("Lanternwick", "soon"),
             ("Lanternwick", ""),
         ] {
             assert_eq!(SceneMeta::new(studio, date), None, "{studio:?} {date:?}");
+        }
+        for leap in ["2020-02-29", "2000-02-29"] {
+            assert!(SceneMeta::new("Lanternwick", leap).is_some(), "{leap}");
         }
     }
 

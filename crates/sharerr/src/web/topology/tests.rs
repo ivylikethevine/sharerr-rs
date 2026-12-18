@@ -616,6 +616,26 @@ async fn gather_on_an_unconfigured_instance_degrades_gracefully() {
     assert!(page.width > 0 && page.height > 0);
 }
 
+/// The legend names every line style the diagram can draw, the restored
+/// one included.
+#[tokio::test]
+async fn the_legend_has_a_row_for_every_line_style() {
+    let (_dir, serve) = crate::state::fixtures::unconfigured();
+    let html = crate::web::body_of(super::page(axum::extract::State(web_state(serve))).await).await;
+
+    for style in EdgeStyle::ALL {
+        assert!(
+            html.contains(&format!(
+                "stroke-dasharray=\"{}\"></line></svg>{}</span>",
+                style.dasharray(),
+                style.label()
+            )),
+            "no legend row for {}",
+            style.label()
+        );
+    }
+}
+
 #[tokio::test]
 async fn gather_includes_a_configured_but_unreachable_arr_source() {
     let (dir, serve) = crate::state::fixtures::unconfigured();

@@ -465,8 +465,28 @@ impl ServeState {
             .map_err(|err| err.to_string())
     }
 
+    /// Store the key friend `peer_id` issued this instance, or with `None`
+    /// remove it, through [`Self::with_vault`].
+    pub async fn set_outbound_key(
+        &self,
+        peer_id: i64,
+        key: Option<SecretString>,
+    ) -> Result<(), String> {
+        self.with_vault(move |mut vault| {
+            let vault_key = secret_keys::peer_gossip_key(peer_id);
+            match key {
+                Some(key) => vault.put(&vault_key, &key),
+                None => vault.remove(&vault_key).map(drop),
+            }
+            .map_err(|err| format!("could not store the key: {err}"))
+        })
+        .await
+    }
+
     /// Read `cache`, or fill it by opening the vault and deriving a value with
-    /// `load`, caching the result.
+    /// `load`, caching the result. `load` runs in the vault's blocking task,
+    /// since minting a value (a gossip identity, a decoy seed) writes the
+    /// vault file.
     ///
     /// The shape shared by [`Self::tracker_tokens`], [`Self::gossip_identity`],
     /// and [`Self::lighthouse_state`]: each differs only in which lock it
@@ -482,10 +502,10 @@ impl ServeState {
     /// next settings save. The cost of not caching is one Argon2 derivation
     /// per call for as long as the vault stays broken, which is the right
     /// place to spend it.
-    async fn try_cached_from_vault<T: Clone>(
+    async fn try_cached_from_vault<T: Clone + Send + 'static>(
         &self,
         cache: &RwLock<Option<Option<T>>>,
-        load: impl FnOnce(Vault) -> Option<T>,
+        load: impl FnOnce(Vault) -> Option<T> + Send + 'static,
     ) -> Result<Option<T>, String> {
         if let Some(cached) = &*cache.read().await {
             return Ok(cached.clone());
@@ -498,7 +518,7 @@ impl ServeState {
         if let Some(cached) = &*slot {
             return Ok(cached.clone());
         }
-        let value = load(self.open_vault().await?);
+        let value = self.with_vault(move |vault| Ok(load(vault))).await?;
         *slot = Some(value.clone());
         Ok(value)
     }
@@ -517,10 +537,10 @@ impl ServeState {
     /// vault genuinely means "absent" — a gossip identity or lighthouse seed
     /// that cannot be loaded is simply not there yet — rather than a reason
     /// to refuse anything.
-    async fn cached_from_vault<T: Clone>(
+    async fn cached_from_vault<T: Clone + Send + 'static>(
         &self,
         cache: &RwLock<Option<Option<T>>>,
-        load: impl FnOnce(Vault) -> Option<T>,
+        load: impl FnOnce(Vault) -> Option<T> + Send + 'static,
     ) -> Option<T> {
         self.try_cached_from_vault(cache, load)
             .await
@@ -600,7 +620,7 @@ impl ServeState {
             GluetunTarget::Tracker => &caches.tracker_gluetun_key,
             GluetunTarget::Client => &caches.client_gluetun_key,
         };
-        self.cached_from_vault(cache, |vault| {
+        self.cached_from_vault(cache, move |vault| {
             vault.get(target.credential_key()).ok().flatten()
         })
         .await
@@ -618,8 +638,10 @@ impl ServeState {
             NotificationUrl::Webhook => &caches.webhook_url,
             NotificationUrl::Heartbeat => &caches.heartbeat_url,
         };
-        self.cached_from_vault(cache, |vault| vault.get(which.secret_key()).ok().flatten())
-            .await
+        self.cached_from_vault(cache, move |vault| {
+            vault.get(which.secret_key()).ok().flatten()
+        })
+        .await
     }
 
     /// This instance's gossip signing identity, cached after the first load.

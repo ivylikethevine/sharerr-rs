@@ -132,6 +132,37 @@ async fn a_rejected_key_translates_to_auth_rejected() {
     let err = TorrentClient::version(&client(&server)).await.unwrap_err();
     assert!(matches!(err, ClientError::AuthRejected { kind } if kind == ClientKind::QBittorrent));
     assert!(err.is_auth_failure());
+    // Names the credential qBittorrent actually takes, and keeps the hint.
+    let message = err.to_string();
+    assert!(
+        message.starts_with("qBittorrent rejected the API key."),
+        "{message}"
+    );
+    assert!(message.contains("Host-header port mismatch"), "{message}");
+}
+
+#[tokio::test]
+async fn an_undecodable_answer_translates_to_malformed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+
+    let err = TorrentClient::list(&client(&server), None)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClientError::Malformed {
+                kind: ClientKind::QBittorrent,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
@@ -152,6 +183,8 @@ async fn an_unreachable_host_translates_to_unreachable_with_the_base_url() {
         other => panic!("expected Unreachable, got {other:?}"),
     }
     assert!(err.is_unreachable());
+    let message = err.to_string();
+    assert_eq!(message.matches("qBittorrent").count(), 1, "{message}");
 }
 
 #[tokio::test]

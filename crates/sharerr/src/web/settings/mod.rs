@@ -62,6 +62,7 @@ pub async fn generate_secret(
     if let Err(message) = rotate_tracker_token(&state, &generated).await {
         return reject(&state, &message).await;
     }
+    state.serve.invalidate("the tracker token rotated").await;
 
     let mut page = build_page(&state, Some(field), None).await;
     page.revealed = Some(generated);
@@ -558,6 +559,7 @@ pub async fn save_tracker(
     if let Err(message) = secret_keys::validate_value(secret_keys::TRACKER_TOKEN, token) {
         return reject(&state, &message).await;
     }
+    let changed = form.clear_token.is_some() || !token.is_empty();
     let outcome = if form.clear_token.is_some() {
         clear_tracker_token(&state).await
     } else if !token.is_empty() {
@@ -569,7 +571,9 @@ pub async fn save_tracker(
         return reject(&state, &message).await;
     }
 
-    commit_config(&state, "tracker", next.next, pending).await
+    let response = commit_config(&state, "tracker", next.next, pending).await;
+    invalidate_unless_committed(&state, changed, response.status()).await;
+    response
 }
 
 /// Retire the previous announce token a rotation kept valid — the explicit
@@ -844,11 +848,8 @@ pub async fn save_checks(State(state): State<WebState>, Form(form): Form<ChecksF
 ///
 /// Both URLs are vault secrets — see
 /// [`sharerr_core::config::secret_keys::NOTIFICATIONS_WEBHOOK_URL`] for why —
-/// so this is three writes: the heartbeat URL first through [`apply_secret`]
-/// on its own, then the same secret-and-section pair as [`save_gluetun`] via
-/// [`write_config_and_secret`]. The heartbeat URL goes first because it is
-/// the write with nothing to roll back: a rejected config edit after it
-/// leaves a valid push URL stored and the page saying so.
+/// written together through [`write_config_and_secrets`], so a rejected
+/// config edit stores neither.
 pub async fn save_notifications(
     State(state): State<WebState>,
     Form(form): Form<NotificationsForm>,
@@ -881,19 +882,7 @@ pub async fn save_notifications(
         },
     };
 
-    let heartbeat_changed = match apply_secret(
-        &state,
-        secret_keys::NOTIFICATIONS_HEARTBEAT_URL,
-        heartbeat,
-        form.clear_heartbeat_url.is_some(),
-    )
-    .await
-    {
-        Ok(changed) => changed,
-        Err(message) => return reject(&state, &message).await,
-    };
-
-    let response = write_config_and_secret(
+    write_config_and_secrets(
         &state,
         "notifications",
         None,
@@ -929,13 +918,20 @@ pub async fn save_notifications(
             )]);
             Ok(())
         },
-        secret_keys::NOTIFICATIONS_WEBHOOK_URL,
-        webhook,
-        form.clear_webhook_url.is_some(),
+        &[
+            SecretField {
+                key: secret_keys::NOTIFICATIONS_WEBHOOK_URL,
+                value: webhook,
+                clear: form.clear_webhook_url.is_some(),
+            },
+            SecretField {
+                key: secret_keys::NOTIFICATIONS_HEARTBEAT_URL,
+                value: heartbeat,
+                clear: form.clear_heartbeat_url.is_some(),
+            },
+        ],
     )
-    .await;
-    invalidate_unless_committed(&state, heartbeat_changed, response.status()).await;
-    response
+    .await
 }
 
 /// `/metrics` and the dashboard-widget endpoint. Same two-write shape as
@@ -1168,12 +1164,34 @@ async fn write_config_and_secret<F>(
 where
     F: FnOnce(&mut ConfigFile) -> anyhow::Result<()>,
 {
+    write_config_and_secrets(
+        state,
+        section,
+        next,
+        edit,
+        &[SecretField { key, value, clear }],
+    )
+    .await
+}
+
+/// [`write_config_and_secret`] for a section with more than one secret, all
+/// written in one vault open.
+async fn write_config_and_secrets<F>(
+    state: &WebState,
+    section: &str,
+    next: Option<String>,
+    edit: F,
+    secrets: &[SecretField<'_>],
+) -> Response
+where
+    F: FnOnce(&mut ConfigFile) -> anyhow::Result<()>,
+{
     let pending = match prepare_config(state, edit).await {
         Ok(pending) => pending,
         Err(message) => return reject(state, &message).await,
     };
 
-    let changed = match apply_secret(state, key, value, clear).await {
+    let changed = match apply_secrets(state, secrets).await {
         Ok(changed) => changed,
         Err(message) => return reject(state, &message).await,
     };
@@ -1314,44 +1332,57 @@ async fn replacement_for(state: &WebState, path: &std::path::Path) -> ConfigFile
     file
 }
 
-/// Store, clear, or leave a vault secret alone.
+/// One vault secret a settings form carries: see [`apply_secrets`].
+struct SecretField<'a> {
+    key: &'static str,
+    value: &'a str,
+    /// The explicit "clear" checkbox — an HTML checkbox submits nothing at all
+    /// when unticked, so callers pass `field.is_some()`.
+    clear: bool,
+}
+
+/// Store, clear, or leave each of `fields` alone, in one vault open.
 ///
 /// A blank input is *not* a deletion. The page shows only whether a key is set, so
 /// a blank field is the normal state of a form the operator opened to change
 /// something else — treating it as "remove the key" would wipe credentials as a
 /// side effect of editing a URL.
 ///
-/// `clear` is the explicit checkbox — an HTML checkbox submits nothing at all
-/// when unticked, so callers pass `field.is_some()`.
-///
 /// Returns whether the vault changed, for [`invalidate_unless_committed`]: this does
 /// not drop the syncer itself, which would wake the loop to rebuild against the old
 /// config while the save is still in progress.
-async fn apply_secret(
-    state: &WebState,
-    key: &'static str,
-    value: &str,
-    clear: bool,
-) -> Result<bool, String> {
-    let value = value.trim().to_owned();
-
-    if !clear && value.is_empty() {
+async fn apply_secrets(state: &WebState, fields: &[SecretField<'_>]) -> Result<bool, String> {
+    // `None` clears; a blank value that is not cleared is left out.
+    let writes: Vec<(&'static str, Option<String>)> = fields
+        .iter()
+        .filter_map(|field| {
+            let value = field.value.trim();
+            if field.clear {
+                Some((field.key, None))
+            } else {
+                (!value.is_empty()).then(|| (field.key, Some(value.to_owned())))
+            }
+        })
+        .collect();
+    if writes.is_empty() {
         return Ok(false);
     }
 
     state
         .serve
         .with_vault(move |mut vault| {
-            if clear {
-                vault
-                    .remove(key)
-                    .map_err(|err| format!("removing {key}: {err}"))?;
-                tracing::info!(key, "secret cleared through the web ui");
-            } else {
-                vault
-                    .put(key, &SecretString::from(value))
-                    .map_err(|err| format!("storing {key}: {err}"))?;
-                tracing::info!(key, "secret stored through the web ui");
+            for (key, value) in writes {
+                if let Some(value) = value {
+                    vault
+                        .put(key, &SecretString::from(value))
+                        .map_err(|err| format!("storing {key}: {err}"))?;
+                    tracing::info!(key, "secret stored through the web ui");
+                } else {
+                    vault
+                        .remove(key)
+                        .map_err(|err| format!("removing {key}: {err}"))?;
+                    tracing::info!(key, "secret cleared through the web ui");
+                }
             }
             Ok(())
         })
@@ -1391,16 +1422,19 @@ fn rotate_tracker_token_in(vault: &mut Vault, new_value: &str) -> Result<(), Str
 }
 
 /// The tail every tracker-token mutation shares: open the vault, apply `f`
-/// to it, log `log_msg`, then the live-process bookkeeping a change through
-/// the running instance needs — dropping the cached syncer and the cached
-/// token values (both would otherwise keep enforcing what was true before
-/// this call, tagged with `invalidate_reason`), and resetting the
-/// previous-token usage status, since whatever `f` just did makes the prior
-/// answer describe a token that may no longer be the one in question.
+/// to it, log `log_msg`, and reset the previous-token usage status, since
+/// whatever `f` just did makes the prior answer describe a token that may no
+/// longer be the one in question.
+///
+/// The caller drops the cached syncer and token values afterwards: a
+/// standalone change with [`ServeState::invalidate`], [`save_tracker`] by
+/// committing its config, so the syncer is not rebuilt against the old one
+/// while the save is still in progress.
+///
+/// [`ServeState::invalidate`]: crate::state::ServeState::invalidate
 async fn mutate_tracker_token(
     state: &WebState,
     log_msg: &str,
-    invalidate_reason: &str,
     f: impl FnOnce(&mut Vault) -> Result<(), String> + Send + 'static,
 ) -> Result<(), String> {
     state
@@ -1408,8 +1442,6 @@ async fn mutate_tracker_token(
         .with_vault(move |mut vault| f(&mut vault))
         .await?;
     tracing::info!("{log_msg}");
-
-    state.serve.invalidate(invalidate_reason).await;
     state.serve.legacy_token_status().reset().await;
     Ok(())
 }
@@ -1420,14 +1452,11 @@ async fn mutate_tracker_token(
 /// [`generate_secret`]'s minted path meet, so a rotation behaves identically
 /// either way.
 async fn rotate_tracker_token(state: &WebState, new_value: &str) -> Result<(), String> {
+    let new_value = new_value.to_owned();
     mutate_tracker_token(
         state,
         "tracker token rotated through the web ui",
-        "the tracker token rotated",
-        {
-            let new_value = new_value.to_owned();
-            move |vault| rotate_tracker_token_in(vault, &new_value)
-        },
+        move |vault| rotate_tracker_token_in(vault, &new_value),
     )
     .await
 }
@@ -1451,7 +1480,6 @@ async fn clear_tracker_token(state: &WebState) -> Result<(), String> {
     mutate_tracker_token(
         state,
         "tracker token cleared through the web ui",
-        "the tracker token was cleared",
         clear_tracker_token_in,
     )
     .await
@@ -1472,10 +1500,14 @@ async fn finalize_tracker_token(state: &WebState) -> Result<(), String> {
     mutate_tracker_token(
         state,
         "tracker token rotation finalized through the web ui",
-        "the tracker rotation was finalized",
         finalize_tracker_token_in,
     )
-    .await
+    .await?;
+    state
+        .serve
+        .invalidate("the tracker rotation was finalized")
+        .await;
+    Ok(())
 }
 
 /// Which vault keys currently hold a value.

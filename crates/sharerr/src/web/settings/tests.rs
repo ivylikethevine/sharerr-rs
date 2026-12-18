@@ -141,7 +141,7 @@ async fn save_arr_writes_the_normalised_url_to_the_config_file() {
     let state = web_state(serve);
 
     // Blank api_key with no clear flag never touches the vault — see
-    // `apply_secret`'s early return — so this stays within the no-live-vault
+    // `apply_secrets`'s early return — so this stays within the no-live-vault
     // rule while still exercising the config-writing half of `save_arr`.
     let response = save_arr(
         State(state),
@@ -169,7 +169,7 @@ async fn save_arr_writes_the_normalised_url_to_the_config_file() {
 }
 
 // `fixtures::unconfigured()` gives a `ServeState` with no master key set,
-// and this test's whole point is that `apply_secret` then fails to open
+// and this test's whole point is that `apply_secrets` then fails to open
 // the vault — but `master_key_from_env` reads the real process
 // environment, which several other tests in this binary legitimately
 // mutate via `figment::Jail`. Wrapped in `Jail` too (with `clear_env`) so
@@ -187,7 +187,7 @@ fn save_arr_rejects_when_the_vault_will_not_open_rather_than_write_a_partial_con
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            // A non-blank api_key routes through `apply_secret`, which opens
+            // A non-blank api_key routes through `apply_secrets`, which opens
             // the vault — impossible here with no master key set. `save_arr`
             // must reject before `write_config` ever runs, or a URL would
             // land in `sharerr.toml` while the API key silently failed to
@@ -221,7 +221,7 @@ async fn save_transmission_writes_url_username_and_label_to_the_config_file() {
     let state = web_state(serve);
 
     // Blank password with no clear flag never touches the vault — see
-    // `apply_secret`'s early return — same reasoning `save_arr`'s own
+    // `apply_secrets`'s early return — same reasoning `save_arr`'s own
     // config-writing test relies on.
     let response = save_transmission(
         State(state),
@@ -292,7 +292,7 @@ fn save_transmission_rejects_when_the_vault_will_not_open_rather_than_write_a_pa
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            // A non-blank password routes through `apply_secret`, which opens
+            // A non-blank password routes through `apply_secrets`, which opens
             // the vault — impossible here with no master key set. The handler
             // must reject before `write_config` ever runs, or the
             // URL/username/label would land in `sharerr.toml` while the
@@ -1812,7 +1812,7 @@ async fn import_config_backs_up_a_file_that_previously_would_not_load() {
 //
 // The tests above stop at the vault's door. These open one for real,
 // through `figment::Jail` (CLAUDE.md's one sanctioned way), so the
-// secret-writing half of a save — `apply_secret`, the tracker-token
+// secret-writing half of a save — `apply_secrets`, the tracker-token
 // rotation tail — actually runs.
 
 /// Drive `body` against a `WebState` whose vault opens; `Jail` scopes the
@@ -1933,6 +1933,51 @@ fn save_tracker_rotates_finalizes_and_clears_the_token_through_the_vault() {
         .await;
         assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
         assert!(stored(&state, secret_keys::TRACKER_TOKEN).await.is_none());
+    });
+}
+
+/// A config edit the save rejects stores neither notification URL: both go
+/// into the vault only after the form's plain fields validate.
+#[test]
+fn save_notifications_stores_no_url_when_the_config_edit_is_rejected() {
+    with_open_vault(|state, _| async move {
+        let response = save_notifications(
+            State(state.clone()),
+            Form(NotificationsForm {
+                kind: "generic".to_owned(),
+                peer_quiet_secs: "a week".to_owned(),
+                webhook_url: "https://hooks.example/a".to_owned(),
+                heartbeat_url: "https://push.example/b".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
+        for key in [
+            secret_keys::NOTIFICATIONS_WEBHOOK_URL,
+            secret_keys::NOTIFICATIONS_HEARTBEAT_URL,
+        ] {
+            assert!(stored(&state, key).await.is_none(), "{key}");
+        }
+
+        let response = save_notifications(
+            State(state.clone()),
+            Form(NotificationsForm {
+                kind: "generic".to_owned(),
+                peer_quiet_secs: "600".to_owned(),
+                webhook_url: "https://hooks.example/a".to_owned(),
+                heartbeat_url: "https://push.example/b".to_owned(),
+                ..Default::default()
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(
+            stored(&state, secret_keys::NOTIFICATIONS_HEARTBEAT_URL)
+                .await
+                .as_deref(),
+            Some("https://push.example/b")
+        );
     });
 }
 

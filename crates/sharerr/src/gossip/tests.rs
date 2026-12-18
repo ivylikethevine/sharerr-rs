@@ -60,6 +60,25 @@ async fn store_with(labels: &[&str]) -> (Store, Vec<i64>) {
     (store, ids)
 }
 
+/// The lighthouse crate names the endpoint kinds a self-record carries;
+/// ingest reads them back as the store's [`EndpointKind`].
+#[test]
+fn every_kind_a_self_record_carries_is_one_ingest_reads() {
+    let endpoints = sharerr_lighthouse::instance_endpoints(
+        Some("http://203.0.113.9:8477"),
+        Some("http://203.0.113.9:8080"),
+        0,
+    );
+    assert_eq!(endpoints.len(), 3);
+    for endpoint in endpoints {
+        assert!(
+            EndpointKind::parse(&endpoint.kind).is_some(),
+            "{}",
+            endpoint.kind
+        );
+    }
+}
+
 #[test]
 fn load_or_create_mints_an_identity_and_then_reloads_the_same_one() {
     let dir = tempfile::tempdir().unwrap();

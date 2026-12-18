@@ -46,6 +46,11 @@ impl TopologyPage {
     pub fn legend(&self) -> &'static [LegendEntry] {
         LEGEND
     }
+
+    /// The legend's line styles, from [`EdgeStyle::ALL`] for the same reason.
+    pub fn edge_styles(&self) -> [EdgeStyle; 4] {
+        EdgeStyle::ALL
+    }
 }
 
 /// One swatch in the topology legend: the glyph, the color it is drawn in
@@ -312,6 +317,19 @@ pub enum EdgeStyle {
 }
 
 impl EdgeStyle {
+    /// Every style, firmest first: the legend's rows, in its order.
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Dashed, Self::Dotted, Self::Sparse];
+
+    /// The legend's name for the style.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Direct",
+            Self::Dashed => "Gossip",
+            Self::Dotted => "Lighthouse",
+            Self::Sparse => "Restored",
+        }
+    }
+
     /// A sentence for the line's hover tooltip: the diagram encodes this as
     /// a dash pattern, and a pattern is exactly the kind of thing a reader
     /// forgets between visits.

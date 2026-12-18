@@ -174,7 +174,7 @@ fn validate_key(key: &str) -> Result<(), String> {
 /// refused on principle, then the address, then the key.
 pub async fn apply_invite(
     store: &sharerr_store::Store,
-    vault: &mut sharerr_store::Vault,
+    serve: &crate::state::ServeState,
     peer: &sharerr_store::Peer,
     invite: &Invite,
 ) -> Result<(), String> {
@@ -196,13 +196,13 @@ pub async fn apply_invite(
         Ok(false) => return Err("there is no friend with that id any more".to_owned()),
         Err(err) => return Err(format!("could not save their address: {err}")),
     }
-    vault
-        .put(
-            &secret_keys::peer_gossip_key(peer.id),
-            &secrecy::SecretString::from(invite.key.clone()),
+    serve
+        .set_outbound_key(
+            peer.id,
+            Some(secrecy::SecretString::from(invite.key.clone())),
         )
-        .map_err(|err| format!("could not store the key they issued: {err}"))?;
-    Ok(())
+        .await
+        .map_err(|err| format!("could not store the key they issued: {err}"))
 }
 
 // ---------------------------------------------------------------------------

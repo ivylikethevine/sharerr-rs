@@ -131,8 +131,8 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
     };
     // The key they issued has to land in the vault, so a vault that will not
     // open stops this before a row exists that nothing could complete.
-    let mut vault = match state.serve.open_vault().await {
-        Ok(vault) => vault,
+    match state.serve.open_vault().await {
+        Ok(_) => {}
         Err(reason) => {
             return rejected(
                 &state,
@@ -154,7 +154,8 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
             }
             Err(err) => return rejected(&state, &format!("could not look that up: {err}")).await,
         };
-        if let Err(reason) = crate::pairing::apply_invite(&store, &mut vault, &peer, &invite).await
+        if let Err(reason) =
+            crate::pairing::apply_invite(&store, &state.serve, &peer, &invite).await
         {
             return rejected(&state, &reason).await;
         }
@@ -172,7 +173,7 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
         return rejected(&state, "give this friend a name before pairing").await;
     }
     let (peer, key) = ok_or_return!(mint_peer(&state, &store, &label, form.scope).await);
-    if let Err(reason) = crate::pairing::apply_invite(&store, &mut vault, &peer, &invite).await {
+    if let Err(reason) = crate::pairing::apply_invite(&store, &state.serve, &peer, &invite).await {
         return rejected(&state, &reason).await;
     }
     tracing::info!(peer = %peer.label, scope = peer.scope.as_str(), "added a friend from an invite");
@@ -351,21 +352,8 @@ pub async fn set_gossip(
     let key = form.key.trim().to_owned();
     let clear = form.clear_key.is_some();
     if !key.is_empty() || clear {
-        let written = state
-            .serve
-            .with_vault(move |mut vault| {
-                let vault_key = secret_keys::peer_gossip_key(id);
-                let result = if clear {
-                    vault.remove(&vault_key).map(|_| ())
-                } else {
-                    vault.put(&vault_key, &SecretString::from(key))
-                };
-                Ok(result.map_err(|err| format!("could not store the key: {err}")))
-            })
-            .await;
-        // The outer `Err` is the vault not opening, rejected as it reads; the
-        // inner one the write itself.
-        if let Err(reason) = written.and_then(|written| written) {
+        let key = (!clear).then(|| SecretString::from(key));
+        if let Err(reason) = state.serve.set_outbound_key(id, key).await {
             return rejected(&state, &reason).await;
         }
     }

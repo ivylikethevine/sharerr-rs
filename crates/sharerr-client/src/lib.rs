@@ -361,6 +361,32 @@ impl ClientKind {
         }
     }
 
+    /// What this client authenticates sharerr with, as a rejection names it.
+    pub fn credential(self) -> &'static str {
+        match self {
+            Self::QBittorrent => "API key",
+            Self::Deluge => "password",
+            Self::Transmission | Self::Rtorrent => "username or password",
+        }
+    }
+
+    /// What else a rejection can mean, where the client has a known trap;
+    /// empty, or a sentence that starts with `. `.
+    pub fn rejection_hint(self) -> &'static str {
+        match self {
+            Self::QBittorrent => {
+                ". Check the qbittorrent.api_key entry in the vault matches the key in \
+                 Options -> Web UI -> API key — rotating the key there invalidates the old \
+                 one immediately. This could also be a Host-header port mismatch: \
+                 qBittorrent validates the Host header's port against its own WebUI port, \
+                 so reaching it through a remapped docker port or a reverse proxy on a \
+                 different port is rejected the same way. API keys need qBittorrent 5.2 \
+                 or newer"
+            }
+            Self::Transmission | Self::Rtorrent | Self::Deluge => "",
+        }
+    }
+
     /// Whether a BEP 52 hybrid torrent keeps its v1 info hash as this client.s
     /// identity for it. sharerr joins its store to the client by that hash, so a
     /// client that reports a hybrid under its v2 hash instead is handed plain v1
@@ -395,7 +421,7 @@ pub enum ClientError {
         detail: String,
     },
 
-    #[error("{kind} rejected the username or password")]
+    #[error("{kind} rejected the {}{}", kind.credential(), kind.rejection_hint())]
     AuthRejected { kind: ClientKind },
 
     #[error("{kind} refused the request: {detail}")]
