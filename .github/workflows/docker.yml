@@ -354,7 +354,6 @@ jobs:
             .github/scripts/lib.sh
             .config/mise/
             .github/actions/apt/
-            .github/actions/setup-tool/
             .github/actions/setup-tools/
           sparse-checkout-cone-mode: false
 

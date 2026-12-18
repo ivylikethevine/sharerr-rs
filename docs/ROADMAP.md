@@ -30,7 +30,7 @@ Verified:
   130 `sync::` tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
 - `scripts/check.sh --fast terraform` passes, `tofu fmt -check` and
   `tofu validate` over all five lighthouse modules included, on OpenTofu
-  1.12.6. `tools.txt` pins `tofu` and `ci.yml` installs it.
+  1.12.6. The mise lock pins `tofu` and `ci.yml` installs it.
 
 Not done or not run:
 

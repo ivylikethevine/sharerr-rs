@@ -97,7 +97,6 @@ jobs:
           - '!.github/actions/apt/**'
           - '!.github/actions/fetch-latest-artifact/**'
           - '!.github/actions/mark-tree/**'
-          - '!.github/actions/setup-tool/**'
           - '!.github/actions/setup-tools/**'
           - '!.github/actions/upsert-tracking-issue/**'
           - '!.config/mise/**'
@@ -111,7 +110,6 @@ jobs:
         # runs terraform (the mise lock's version, the check itself).
         terraform:
           - 'docker/deploy/lighthouse/terraform/**'
-          - '.github/actions/setup-tool/**'
           - '.github/actions/setup-tools/**'
           - '.config/mise/**'
           - 'scripts/check.sh'
