@@ -352,6 +352,8 @@ jobs:
             docker/.trivyignore
             .github/scripts/trivy_scan.sh
             .github/scripts/lib.sh
+            .config/mise/
+            .github/actions/apt/
             .github/actions/setup-tool/
             .github/actions/setup-tools/
           sparse-checkout-cone-mode: false
@@ -362,7 +364,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The tools.txt pin, sha256-verified; the database is fetched fresh.
+      # The mise lock's version, checksum-verified; the database is fetched fresh.
       - uses: ./.github/actions/setup-tools
         with:
           tools: trivy

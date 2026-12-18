@@ -31,7 +31,7 @@ scripts/check.sh            # everything CI's blocking jobs run, plus MSRV and t
 scripts/check.sh --fast     # seconds, nothing compiles: for a docs- or workflow-only change
 ```
 
-Run it before declaring anything done; `scripts/check.sh --install` fetches
+Run it before declaring anything done; `scripts/check.sh --install` installs
 the pinned tools first. What each group holds is
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#the-verification-loop); the
 agent-relevant half: every `ci.yml` check step calls this same script, so
@@ -396,22 +396,16 @@ tracking issue, reading the compose files `CI_IMAGE_GLOBS` in
 
 ### Pinned tools
 
-**Pinned tool versions that dependabot cannot see** are every row of
-`tools.txt` (below), each installed from a cached, pinned, sha256-verified
-release asset by `.github/actions/setup-tools` (cargo-mutants only through
-`scripts/check.sh --install`: no job runs it).
-`.github/actions/setup-tool/tools.txt` is the one roster (version, URL,
-archive kind, verify flag, sha256, per platform where the asset differs),
-read by that action through `setup-tool/install.sh`, by `check_tool_versions.sh`, and by
-`scripts/check.sh --install` (into `target/ci-tools/`); bumping one is a hand
-edit to that file and nothing else. Its `kind` column is `raw`, `tar.gz`,
-`tar.xz`, `zip`, or a source build;
-the file's header documents each. A job lists every tool it needs in one
-`tools:` input, so it pays one shared `actions/cache` round trip. A new tool a
-check uses also needs adding to `scripts/check.sh`'s `pinned` list, or
-`--install` never fetches it.
+**Pinned tool versions that dependabot cannot see** are the CI tools of
+`.config/mise/mise.lock` (versions, download URLs, checksums and, where the
+release has one, provenance), requested by `.config/mise/conf.d/ci-tools.toml`.
+Both are ci-shared's: the sync delivers them, and ci-shared's weekly bump
+moves the versions, so neither is edited here. `.github/actions/setup-tools`
+installs a job's tools with `mise install --locked`, one `tools:` input and one
+shared `actions/cache` round trip per job; `scripts/check.sh --install` runs
+`mise install` (cargo-mutants only that way: no job runs it).
 
-**The Markdown tools are npm packages, not `tools.txt` rows.**
+**The Markdown tools are npm packages, not mise tools.**
 markdownlint-cli2 and prettier are pinned in `.github/package.json` and
 locked, integrity hashes and transitive dependencies included, in
 `.github/package-lock.json`; install them with `npm ci --prefix .github`

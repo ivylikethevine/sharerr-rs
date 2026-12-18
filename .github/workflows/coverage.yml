@@ -64,7 +64,7 @@ jobs:
           # See ci.yml's `test` job for the cache-budget reasoning.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # The tools.txt pin, a cached release binary rather than a
+      # The mise lock's version, a cached release binary rather than a
       # `cargo install` source build every run.
       - uses: ./.github/actions/setup-tools
         with:
