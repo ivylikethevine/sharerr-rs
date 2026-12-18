@@ -399,8 +399,8 @@ tracking issue, reading the compose files `CI_IMAGE_GLOBS` in
 **Pinned tool versions that dependabot cannot see** are the CI tools of
 `.config/mise/mise.lock` (versions, download URLs, checksums and, where the
 release has one, provenance), requested by `.config/mise/conf.d/ci-tools.toml`.
-Both are ci-shared's: the sync delivers them, and ci-shared's weekly bump
-moves the versions, so neither is edited here. `.github/actions/setup-tools`
+Both are shared files: the sync delivers them with the weekly bump's
+versions, so neither is edited here. `.github/actions/setup-tools`
 installs a job's tools with `mise install --locked`, one `tools:` input and one
 shared `actions/cache` round trip per job; `scripts/check.sh --install` runs
 `mise install` (cargo-mutants only that way: no job runs it).
