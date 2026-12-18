@@ -664,6 +664,7 @@ fn settings_page() -> SettingsPage {
         deluge_url: "http://deluge.example:8112".to_owned(),
         deluge_password_set: false,
         deluge_label: "sharerr".to_owned(),
+        deluge_skip_checking: false,
 
         seeding_upload_limit_kib: "2048".to_owned(),
         seeding_ratio_limit: "2.5".to_owned(),

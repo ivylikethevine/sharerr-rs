@@ -42,8 +42,8 @@ tunnels? [`dual-vpn/`](../dual-vpn/README.md). No tunnel at all?
      `WIREGUARD_ADDRESSES`.
    - `GLUETUN_API_KEY`: generate with
      `docker run --rm qmcgaw/gluetun:v3.41.3 genkey`.
-   - `SHARERR_MASTER_KEY`: generate once with `openssl rand -base64 32` and
-     keep it; losing it loses every stored credential.
+   - `SHARERR_MASTER_KEY`: see
+     [what every layout needs](../README.md#what-every-layout-needs).
    - `MEDIA_PATH`: the library on the host, mounted read-only at
      `/downloads` for qBittorrent and `/media` for sharerr.
 
@@ -81,13 +81,9 @@ tunnels? [`dual-vpn/`](../dual-vpn/README.md). No tunnel at all?
 
 ## Gotchas
 
-- **The key has two halves.** `GLUETUN_API_KEY` in `.env` alone leaves
-  `[gluetun]` inert: sharerr skips the poll rather than send a request that
-  can only come back `401`, and `advertised_host` quietly stays in force.
-  Half configured looks exactly like fully configured until you notice the
-  announce URLs never changed. [The key that has two
-  halves](../README.md#gluetun-and-the-key-that-has-two-halves) has the
-  detail.
+- **The key has two halves**, `.env` and the vault; with only the first,
+  `[gluetun]` is silently inert. See
+  [the deploy README](../README.md#gluetun-and-the-key-that-has-two-halves).
 - **`localhost`, not service names.** The three containers share one
   namespace, so sharerr reaches qBittorrent at `http://localhost:8080`;
   `http://qbittorrent:8080` does not resolve. Config copied from
@@ -111,5 +107,3 @@ tunnels? [`dual-vpn/`](../dual-vpn/README.md). No tunnel at all?
   tunnel credentials, capabilities and healthcheck live in
   [`../compose.gluetun.reference.yaml`](../compose.gluetun.reference.yaml);
   this file adds only the ports, firewall lists and control-server address.
-- **Nothing else goes in sharerr's `environment:`.** Any `SHARERR_*` variable
-  pins its setting and the Settings page discards a save to it.

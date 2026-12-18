@@ -32,7 +32,7 @@ use url::Url;
 
 /// Enough of an error body to identify the problem, bounded so a stray HTML error
 /// page from a misconfigured reverse proxy does not flood the logs.
-pub const MAX_ERROR_BODY: usize = 400;
+const MAX_ERROR_BODY: usize = 400;
 
 /// Clamp an error body for inclusion in a message.
 ///
@@ -159,10 +159,6 @@ impl RpcConnection {
             username: username.to_owned(),
             password,
         })
-    }
-
-    pub fn endpoint(&self) -> &Url {
-        &self.endpoint
     }
 
     /// An authenticated POST to the endpoint, ready for its body.
@@ -469,10 +465,6 @@ pub struct TorrentSummary {
     /// derives it as `downloadDir` joined with the torrent name — which is the same
     /// thing, and is what makes cross-seed detection work identically on both.
     pub content_path: String,
-    /// qBittorrent's category, or Transmission's first label. Empty when unset.
-    pub category: String,
-    /// qBittorrent's tags, or Transmission's labels.
-    pub tags: Vec<String>,
     /// Whether the client considers this complete and uploading.
     pub is_seeding: bool,
     /// Whether someone stopped (paused) this torrent in the client, so it
@@ -581,8 +573,6 @@ pub struct AddRequest<'a> {
     /// complete, and seeds. `true` is faster on a large library and will happily
     /// seed mismatched data if the path is wrong.
     pub skip_checking: bool,
-    /// Add without starting. Used by dry runs and tests.
-    pub stopped: bool,
     /// The seeding goal, applied at add time. The one exception to this trait's
     /// "ratios and scheduling belong to the client" rule at the module level:
     /// sharerr states the goal here (and restates it through
@@ -603,7 +593,6 @@ impl<'a> AddRequest<'a> {
             category: None,
             tags: None,
             skip_checking: false,
-            stopped: false,
             limits: SeedingLimits::default(),
         }
     }
@@ -629,12 +618,6 @@ impl<'a> AddRequest<'a> {
     /// Skip the hash check on add. See the field docs before setting this.
     pub fn skip_checking(mut self, skip: bool) -> Self {
         self.skip_checking = skip;
-        self
-    }
-
-    /// Add the torrent without starting it.
-    pub fn stopped(mut self, stopped: bool) -> Self {
-        self.stopped = stopped;
         self
     }
 
@@ -687,12 +670,8 @@ pub trait TorrentClient: Send + Sync + Debug {
     /// The client's version string. Proof of both reachability and authentication.
     async fn version(&self) -> Result<String>;
 
-    /// Torrents the client knows about, optionally narrowed to one category.
-    ///
-    /// A client with no notion of categories may filter on labels instead, or
-    /// ignore the filter and let the caller do it — the caller must not assume the
-    /// filter was applied.
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>>;
+    /// Every torrent the client knows about.
+    async fn list(&self) -> Result<Vec<TorrentSummary>>;
 
     /// The files inside one torrent.
     async fn files(&self, hash: &str) -> Result<Vec<TorrentFileEntry>>;
@@ -748,11 +727,26 @@ pub trait TorrentClient: Send + Sync + Debug {
         if limits.is_empty() {
             return Ok(());
         }
-        self.apply_limits(hash, limits).await
+        self.apply_limits(hash, limits).await?;
+        tracing::info!(hash, ?limits, "applied the configured seeding limits");
+        Ok(())
     }
 
     /// [`Self::set_limits`] with at least one field set: the client's own call.
     async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()>;
+
+    /// Whether the client lists `name` among its categories, for a client
+    /// whose categories exist apart from the torrents filed under them
+    /// (qBittorrent); `Ok(None)` from one whose labels need no creating.
+    async fn has_category(&self, _name: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Create the category `name`, for a client [`Self::has_category`]
+    /// answers for; a no-op elsewhere.
+    async fn create_category(&self, _name: &str) -> Result<()> {
+        Ok(())
+    }
 
     /// The `.torrent` bytes for a torrent the client already holds.
     ///
@@ -819,13 +813,12 @@ mod tests {
         );
     }
 
-    /// The defaults are the safe ones: verify what is on disk, and start seeding.
+    /// The default is the safe one: verify what is on disk.
     #[test]
-    fn the_defaults_verify_and_start() {
+    fn the_default_verifies() {
         let data = b"x";
         let request = AddRequest::new(data, "abc123", "a.torrent", "/downloads");
         assert!(!request.skip_checking, "skipping the check must be opt-in");
-        assert!(!request.stopped);
     }
 
     /// The cause chain is the whole reason this helper exists: reqwest's own
@@ -903,8 +896,6 @@ mod tests {
             name: String::new(),
             save_path: String::new(),
             content_path: String::new(),
-            category: String::new(),
-            tags: Vec::new(),
             is_seeding: true,
             is_stopped: false,
             ratio: None,
@@ -1029,7 +1020,7 @@ mod tests {
         async fn version(&self) -> Result<String> {
             Err(ClientError::AuthRejected { kind: self.kind() })
         }
-        async fn list(&self, _: Option<&str>) -> Result<Vec<TorrentSummary>> {
+        async fn list(&self) -> Result<Vec<TorrentSummary>> {
             Ok(Vec::new())
         }
         async fn files(&self, _: &str) -> Result<Vec<TorrentFileEntry>> {

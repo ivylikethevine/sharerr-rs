@@ -45,26 +45,45 @@ that assumes a column every row has, fails there. A new migration needs its
 rows added to that module's `seed` and its expectations to `check`; the
 level loop picks the new version up by itself.
 
-**One fixture opens a real vault: `state::fixtures::with_open_vault`.**
-`state::fixtures::unconfigured()` has no master key, so vault-backed accessors
-resolve to "unavailable" there. Prefer testing store-backed logic directly,
-with the store and the resolved secret as plain parameters. A test that
-genuinely needs the vault open uses `with_open_vault`; one that needs the
-master key _absent_ wraps itself in `figment::Jail::expect_with`; see
-[`CLAUDE.md`](https://github.com/ivylikethevine/sharerr-rs/blob/main/CLAUDE.md#testing-tiers)
-for why a bare `std::env::set_var` races the parallel runner, and the fixture
-names worth knowing.
+**The fixtures.** `state::fixtures::unconfigured()` and `unloadable()` are a
+fresh container with or without a loadable `sharerr.toml`; keep the returned
+`TempDir` alive. `web::web_state(serve)` wraps one in a `WebState`.
+`sharerr_testkit::mock::{base_url, mount_json, mount_ok, mount_text,
+multipart_field, QBIT_API_KEY, ARR_API_KEY}` serve the wiremock-backed
+service clients.
+
+**One fixture opens a real vault: `state::fixtures::with_open_vault(config,
+seed, body)`.** `unconfigured()` has no master key, so `open_vault`,
+`tracker_token` and `gossip_identity` resolve to "unavailable" there. Prefer
+testing store-backed logic directly, with the store and the resolved secret
+as plain parameters, the way `tracker::authenticate_token` does. A test that
+needs the vault open uses `with_open_vault`, which runs inside
+`figment::Jail::expect_with` with `SHARERR_MASTER_KEY` set. `Jail` scopes the
+variable and serialises against every other `Jail` test in the binary; a bare
+`std::env::set_var` does neither and races the parallel runner.
+
+**A test that needs the master key _absent_ is just as exposed.**
+`master_key_from_env` reads the real process environment, which the `Jail`
+tests mutate, and `Jail` only serialises against other `Jail` closures. A bare
+`#[tokio::test]` asserting a rejection that depends on the vault failing to
+open can flip to success while a `Jail` test runs on another thread; it
+passes until enough `Jail` tests exist to widen the window, so a green suite
+is not evidence the race is absent. Wrap such a test in `Jail` too, with
+`jail.clear_env()` and nothing else, as `secrets.rs`'s
+`opening_a_vault_without_a_master_key_fails_with_no_side_effects` does.
 
 **Dependencies that fail on cue.** `state::fixtures::store_unopenable` is
-a database that never opens; `store_closed` (and `close_store`) one that
-opened and then stops answering. For the arm behind a call that follows a
-successful one on the same store, `Store::fail_after(n)` answers n more
-queries and then fails every later one, and `busy_after(n)` grants n more
+a database that never opens; `store_closed` (and `close_store(&state)`) one
+that opened and then stops answering every query; a syncer's own handle is
+closed through `Syncer::store().close()`. For the arm behind a call that
+follows a successful one on the same store, `Store::fail_after(n)` answers n
+more queries and then fails every later one, and `busy_after(n)` grants n more
 password hashes and then reports `TooBusy`; both come from `sharerr-store`'s
-`fault-injection` feature, which only `sharerr`'s dev-dependency turns on.
-`test_support::StubClient` refuses one torrent-client call per `fail_*`
-flag. A vault that opens but cannot be written is a directory on its
-`.lock` path.
+`fault-injection` feature, which only `sharerr`'s dev-dependency turns on, and
+every clone of a `Store` shares the fault. `test_support::StubClient`'s
+`fail_remove`, `fail_set_limits` and `fail_add_trackers` each refuse one
+torrent-client call. A vault that opens but cannot be written is a directory
+on its `.lock` path.
 
 ## Tier 2: the compose stacks
 
@@ -110,11 +129,8 @@ feed and tracker by hand.
 ```
 
 Opt-in locally, and run in CI only by `integration.yml`, same as tier 2. No
-*arr app and no
-torrent client — tiers 1-2 already prove the media path; this one proves the
-gossip/lighthouse mesh instead, which had zero end-to-end coverage before it
-existed: no other compose stack sets `gossip_url` or `lighthouse.urls`, and
-the lighthouse appears in no other test stack.
+*arr app and no torrent client: tiers 1-2 prove the media path, and this one
+the gossip/lighthouse mesh, which no other stack exercises.
 
 Three independent sharerr nodes and one independent lighthouse. The script
 meshes every pair (not just a line) so every identity is bound, then severs
@@ -130,15 +146,12 @@ restarted node rejoins and re-converges. `crates/sharerr/tests/e2e_mesh.rs`
 covers the one thing bash cannot: an actual Ed25519 verification that the
 lighthouse's answer is a real record, not one of its fabricated decoys.
 
-`gossip.exchange_secs`, `lighthouse.interval_secs`, and
-`lighthouse.quiet_secs` have defaults in minutes and hours
-([`SETTINGS.md`](SETTINGS.md) lists them) and no settings-page field — a
-real deployment has no reason to run tighter, and
-exposing a floor-less knob in the UI would invite hammering every friend's
-instance. `docker/compose.mesh.yml` sets all three to single-digit seconds
-via `SHARERR_*` environment overrides, which is the one sanctioned reason to
-go below the default at all; see `GossipConfig`'s own doc in
-`crates/sharerr-core/src/config.rs`.
+`gossip.exchange_secs`, `lighthouse.interval_secs` and
+`lighthouse.quiet_secs` are config keys rather than constants so this stack
+need not wait out their production defaults: `docker/compose.mesh.yml` sets
+all three to single-digit seconds through `SHARERR_*` overrides. They have no
+floor and no settings-page field; `GossipConfig`'s doc in
+`crates/sharerr-core/src/config.rs` says why.
 
 ## In CI: integration.yml
 

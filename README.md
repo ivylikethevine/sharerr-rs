@@ -4,11 +4,9 @@
 
 _Share your media library with friends, over the tools you already run._
 
-<!-- All three release badges read the same GitHub Release version, on purpose.
-docker.yml's `release` job now waits on both images being published (a single
-`publish` job promotes them together - see docs/RELEASING.md), so the two can
-never drift apart - but shields.io has no GHCR version endpoint to ask
-instead, so reading the Release version is still how all three stay in sync.
+<!-- All three release badges read the GitHub Release version: shields.io has
+no GHCR version endpoint, and docker.yml's `publish` job promotes both images
+together, so the Release version names both.
 Tests and Coverage read the JSON that pages.yml publishes under badges/ from
 coverage.yml's artifact, so renaming either workflow breaks both badges. -->
 
@@ -102,7 +100,9 @@ whole design is built around.
 
 Which apps, clients and indexers are supported, how the four clients differ,
 and what was tried and deliberately left out is in
-[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md).
+[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md); how sharerr differs from
+cross-seed, Autobrr and a shared \*arr instance is in
+[`docs/ALTERNATIVES.md`](docs/ALTERNATIVES.md).
 
 ## Screenshots
 
@@ -278,28 +278,11 @@ that cap for a daily window in the container's time zone, and an item's page
 can set the day its share ends; both are in
 [`docs/SETTINGS.md`](docs/SETTINGS.md#seeding).
 
-The same panel also holds two settled roadmap questions, since an
-operator reasons about them together:
-
-```toml
-[seeding]
-private = true      # default
-[feed]
-magnet_links = false # default
-```
-
-`seeding.private` sets BEP 27's private flag on torrents built from then on
-— on by default, which is the whole reason sharerr's own tracker exists.
-Turning it off lets a client also find peers via DHT and PEX, which means
-**revoking a friend no longer removes them from that torrent's swarm**.
-`feed.magnet_links` makes the Torznab and Jackett feeds advertise a magnet
-alongside the `.torrent` link, off by default because a magnet can never
-resolve against a private torrent. Turning it on only ever produces a magnet
-for an item that is itself not private; the combination "magnets on,
-everything still private" is accepted but produces nothing, rather than
-advertising a link guaranteed to stall a friend's client. See
-[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md#the-feeds-magnet-link) for why this was
-an open question and how it was resolved.
+The same panel holds `seeding.private` (on by default) and
+`feed.magnet_links` (off by default). Turning `private` off means **revoking
+a friend no longer removes them from that torrent's swarm**; how the two
+settings interact is in
+[`docs/COMPATIBILITY.md`](docs/COMPATIBILITY.md#the-feeds-magnet-link).
 
 ### A dynamic endpoint (gluetun)
 
@@ -317,13 +300,10 @@ sharerr polls gluetun for the exit IP and forwarded port, and torrents carry
 an announce _list_ spanning the recently held endpoints, so a friend's client
 falls back through older tiers after a rotation. When the endpoint changes,
 sharerr rewrites every cached `.torrent` (the info hash is untouched) and
-repoints the tracker lists inside the torrent client immediately. For
-reconnects to be picked up in seconds, set gluetun's
-`VPN_PORT_FORWARDING_UP_COMMAND` to `wget -qO- http://localhost:8477/gluetun/refresh`
-and `VPN_PORT_FORWARDING_DOWN_COMMAND` to `wget -qO- http://localhost:8477/gluetun/down`;
-both only nudge sharerr to re-ask the control server. gluetun's control
-server requires an API key (`gluetun.api_key` in Settings); without one
-sharerr skips the poll rather than send a request that can only fail.
+repoints the tracker lists inside the torrent client immediately. gluetun's
+control server needs an API key, set on both sides, and two of gluetun's
+hooks make a reconnect reach sharerr in seconds; both are in
+[deploying](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/deploy/README.md#gluetun-and-the-key-that-has-two-halves).
 
 Two related settings for constrained setups: `tracker.advertised_url` takes
 a full base URL for reverse-proxied instances, and `tracker.bind` opens a
@@ -333,9 +313,7 @@ client sits behind a _different_ gluetun than sharerr does, a second poller,
 `[gluetun_client]`, watches that tunnel with the same fields; that layout is
 [`docker/deploy/dual-vpn/`](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/deploy/dual-vpn/README.md).
 
-Field reference and how to mint gluetun's key:
-[`[gluetun]`](docs/SETTINGS.md#gluetun-and-gluetun_client) and
-[deploying](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/deploy/README.md).
+Field reference: [`[gluetun]`](docs/SETTINGS.md#gluetun-and-gluetun_client).
 
 ### The lighthouse
 
@@ -601,20 +579,10 @@ See [environment variable overrides](docs/SETTINGS.md#environment-variable-overr
 
 ## Building and testing
 
-Rust **1.98** or newer, then `cargo build`. Before sending a change, run
-what CI runs:
-
-```bash
-scripts/check.sh --install   # once: the pinned lint and scan tools
-scripts/check.sh
-```
-
-The default suite is hermetic: no network, no containers, no database. An
-opt-in second tier (`./scripts/run_docker_tests.sh`) drives a real *arr +
-torrent-client stack on synthetic fixtures, and CI runs it weekly.
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the verification loop, the
-lint policy, the MSRV check, and what CI runs;
-[`docs/TESTING.md`](docs/TESTING.md) has the tiers.
+`cargo build`, then `scripts/check.sh` before sending a change.
+[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md) has the toolchain, the
+verification loop, the lint policy, the MSRV check and what CI runs;
+[`docs/TESTING.md`](docs/TESTING.md) has the test tiers.
 
 ## Layout
 

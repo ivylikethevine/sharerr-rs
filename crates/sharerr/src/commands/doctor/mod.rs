@@ -12,7 +12,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::checks::{self, ArrOutcome, DirOutcome, QbitOutcome};
+use crate::checks::{self, ArrOutcome, ClientOutcome, DirOutcome};
 use secrecy::SecretString;
 use sharerr_arr::Discovered;
 use sharerr_client::error_chain;
@@ -215,7 +215,7 @@ async fn checks(
     }
 
     report.section(config.torrent_backend.as_str());
-    check_qbit(config, torrent_credential, fix, &mut report).await;
+    check_client(config, torrent_credential, fix, &mut report).await;
 
     // Independent of each other: a dual-VPN deployment keeps the torrent client behind
     // its own tunnel, and a broken client-tunnel key would otherwise never surface
@@ -330,7 +330,7 @@ fn check_vault(
 ///
 /// Which key wins is `checks::resolve_torrent_credential`'s decision, made
 /// once for every caller; this only reports it. The resolved credential is
-/// returned so `check_qbit` can authenticate with it.
+/// returned so `check_client` can authenticate with it.
 fn check_torrent_credential(
     vault: &Vault,
     client: &sharerr_core::config::TorrentClientConfig<'_>,
@@ -643,7 +643,7 @@ fn check_library(
 /// `check_torrent_credential`); when it is `None` that section has already
 /// said why — a missing key, an unreadable one, or a vault that would not
 /// open — so this only records that the check could not run.
-async fn check_qbit(
+async fn check_client(
     config: &Config,
     credential: Option<checks::TorrentCredential>,
     fix: bool,
@@ -660,19 +660,15 @@ async fn check_qbit(
         return;
     };
 
-    // Cloned out before `credential` is consumed below: the category check
-    // further down needs its own qBittorrent-specific client, since "category"
-    // is not a concept the generic `TorrentClient` trait carries — Transmission
-    // has none.
-    let (category_credential, checked_key) = match &credential {
-        checks::TorrentCredential::ApiKey(key) => (Some(key.clone()), settings.primary_credential),
-        checks::TorrentCredential::Password(_) => (None, settings.fallback_credential),
+    let checked_key = match &credential {
+        checks::TorrentCredential::ApiKey(_) => settings.primary_credential,
+        checks::TorrentCredential::Password(_) => settings.fallback_credential,
     };
     let noun = credential.noun();
 
     // Shared with the web UI's "Test connection" button — see `crate::checks`. The
     // client comes back on success so the checks below do not re-authenticate.
-    let client = match checks::check_qbit(
+    let client = match checks::check_client(
         config.torrent_backend,
         url,
         settings.login,
@@ -680,7 +676,7 @@ async fn check_qbit(
     )
     .await
     {
-        QbitOutcome::Ready {
+        ClientOutcome::Ready {
             version,
             kind,
             client,
@@ -697,56 +693,46 @@ async fn check_qbit(
             }
             client
         }
-        QbitOutcome::AuthRejected => {
+        ClientOutcome::AuthRejected => {
             report.fail(format!(
                 "{url} rejected the {noun} — check {}",
                 checked_key.unwrap_or("the stored credential")
             ));
             return;
         }
-        QbitOutcome::Unreachable(reason) => {
+        ClientOutcome::Unreachable(reason) => {
             report.fail(format!("{url} could not be reached: {reason}"));
             return;
         }
-        QbitOutcome::BadUrl(reason)
-        | QbitOutcome::Failed(reason)
-        | QbitOutcome::CredentialUnreadable(reason) => {
+        ClientOutcome::BadUrl(reason)
+        | ClientOutcome::Failed(reason)
+        | ClientOutcome::CredentialUnreadable(reason) => {
             report.fail(reason);
             return;
         }
         // Unreachable: the credential was resolved above.
-        QbitOutcome::NoCredential => return,
+        ClientOutcome::NoCredential => return,
     };
 
-    match client.list(Some(label)).await {
-        Ok(torrents) => report.info(format!(
-            "{} torrent(s) already labelled {label:?}",
-            torrents.len()
-        )),
+    match client.list().await {
+        Ok(torrents) => report.info(format!("{} torrent(s) in the client", torrents.len())),
         Err(err) => report.warn(format!("could not list torrents: {err}")),
     }
 
-    // Categories are qBittorrent's own concept — Transmission has only labels,
-    // which need no pre-creation — so this only runs for that backend, and only
-    // once an API key is actually available to build a second client with.
-    if config.torrent_backend == TorrentBackend::Qbittorrent
-        && let Some(credential) = category_credential
-    {
-        check_qbit_category(url, credential, label, fix, report).await;
-    }
+    check_category(client.as_ref(), label, fix, report).await;
 }
 
-/// Whether `label` is a category qBittorrent already knows, and — with `--fix`
-/// — create it if not.
+/// Whether `label` is a category the client already knows, and — with `--fix`
+/// — create it if not. Only qBittorrent has categories apart from the
+/// torrents filed under them; other clients' labels need no creating.
 ///
 /// Unlike a missing tag this is not a hard failure: a torrent adds fine under a
 /// category qBittorrent has never seen, it simply will not appear in the
 /// WebUI's own category list until one exists. Still worth naming, since "the
 /// category picker is empty" is a real point of confusion for an operator who
 /// has not looked at qBittorrent's own settings.
-async fn check_qbit_category(
-    url: &Url,
-    credential: SecretString,
+async fn check_category(
+    client: &dyn sharerr_client::TorrentClient,
     label: &str,
     fix: bool,
     report: &mut Report,
@@ -755,30 +741,23 @@ async fn check_qbit_category(
         return;
     }
 
-    let client = match sharerr_qbit::QbitClient::with_api_key(url, credential) {
-        Ok(client) => client,
-        Err(err) => {
-            report.warn(format!("could not check qBittorrent's categories: {err}"));
+    let kind = client.kind();
+    match client.has_category(label).await {
+        Ok(None) => return,
+        Ok(Some(true)) => {
+            report.ok(format!("category {label:?} exists"));
             return;
         }
-    };
-
-    let categories = match client.categories().await {
-        Ok(categories) => categories,
+        Ok(Some(false)) => {}
         Err(err) => {
-            report.warn(format!("could not list qBittorrent's categories: {err}"));
+            report.warn(format!("could not list {kind}'s categories: {err}"));
             return;
         }
-    };
-
-    if categories.contains(label) {
-        report.ok(format!("category {label:?} exists"));
-        return;
     }
 
     if !fix {
         report.warn(format!(
-            "category {label:?} does not exist in qBittorrent yet — torrents still add \
+            "category {label:?} does not exist in {kind} yet — torrents still add \
              fine, but it will not appear in the WebUI's category list until created. \
              Re-run with --fix, or create it under Options -> Categories"
         ));

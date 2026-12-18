@@ -1017,9 +1017,9 @@ pub(crate) mod fixtures {
         let path = dir.path().join("sharerr.toml");
         let state = ServeState::new(config.clone(), path, None);
 
-        let qbit: Arc<dyn sharerr_client::TorrentClient> = Arc::new(StubClient::default());
+        let client: Arc<dyn sharerr_client::TorrentClient> = Arc::new(StubClient::default());
         let seeder = crate::sync::seed::Seeder {
-            qbit,
+            client,
             category: "sharerr".to_owned(),
             tag: "sharerr".to_owned(),
             skip_checking: true,

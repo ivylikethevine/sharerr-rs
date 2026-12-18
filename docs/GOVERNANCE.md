@@ -16,19 +16,14 @@ about who decides and why, for the parts neither of those documents.
 ## Decision-making model
 
 sharerr is a **single-maintainer project**. There is no steering committee,
-no vote, and no second person to appeal a decision to — [`.github/CODEOWNERS`](https://github.com/ivylikethevine/sharerr-rs/blob/main/.github/CODEOWNERS)
-names one owner for the whole tree because there is nobody yet to split
-ownership between. This is stated here plainly rather than implied by an
-empty page, because a governance document that pretends otherwise would be
-less useful than one that says what is actually true.
+no vote, and no second person to appeal a decision to;
+[`.github/CODEOWNERS`](https://github.com/ivylikethevine/sharerr-rs/blob/main/.github/CODEOWNERS)
+names one owner for the whole tree.
 
-That does not mean decisions are made in private: direction lives in
-[the roadmap](ROADMAP.md), design tradeoffs are recorded in
+Decisions are still made in the open: direction lives in
+[the roadmap](ROADMAP.md), design tradeoffs in
 [`docs/DESIGN.md`](DESIGN.md) and [`docs/LIGHTHOUSE.md`](LIGHTHOUSE.md), and
-anything feature-sized starts as a public issue before a PR, per
-[`CONTRIBUTING.md`](CONTRIBUTING.md#before-you-start) — so the reasoning
-behind a decision is visible even though the decision itself is not a
-committee vote.
+anything feature-sized starts as a public issue before a PR.
 
 ## Roles
 
@@ -38,37 +33,25 @@ committee vote.
 | Contributor | Anyone who opens a PR                                                                                                    | Proposes a change. No merge rights; every PR is reviewed by the maintainer before it lands, per the CI table in [`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs).                              |
 | Reporter    | Anyone who opens an issue, a discussion, or a private security advisory                                                  | Raises a bug, a feature request, or a vulnerability report. See [`docs/SUPPORT.md`](SUPPORT.md) and [`docs/SECURITY.md`](SECURITY.md#reporting-a-vulnerability) for the right channel for each. |
 
-**Becoming a maintainer**: nobody has yet, so there is no established
-process to describe. If sustained contribution ever makes this worth
-revisiting, it will be decided and recorded here rather than happening
-informally.
+**Becoming a maintainer**: there is no process yet. One will be decided and
+recorded here if sustained contribution calls for it.
 
 ## How a change gets in
 
-1. Anything feature-sized starts as an issue — see
-   [`CONTRIBUTING.md`](CONTRIBUTING.md#before-you-start). A small, obviously
-   correct fix doesn't need that step.
-2. A PR branches from `dev`, the active development branch.
-3. CI has to pass; which checks block is listed in
-   [`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs).
-4. The maintainer reviews and merges into `dev`.
-5. `main` carries a GitHub ruleset — pull request required, protected ref,
-   verified commit signatures — so nothing reaches `main`, including from
-   the maintainer's own machine, without a signed commit and a PR. See
-   [`CONTRIBUTING.md`](CONTRIBUTING.md#commits-and-pull-requests).
+The maintainer reviews and merges every change; the steps a contributor
+takes, from the issue to the signed commits `main`'s ruleset requires, are in
+[`CONTRIBUTING.md`](CONTRIBUTING.md).
 
 ## Continuity
 
 All access (GitHub repository admin, pushing the `v*` tags that release
 unattended through the `release` environment, the GHCR packages) sits with
-the one maintainer account. The honest
-continuity argument is that sharerr holds no user data of its own: no hosted
+the one maintainer account. sharerr holds no user data of its own: no hosted
 accounts, no telemetry, nothing collected from any instance but the
 maintainer's. Every secret an instance holds lives on that operator's own
 machine, encrypted with a key only they hold, so losing the maintainer
 exposes nobody. The project is MIT-licensed ([`LICENSE.md`](../LICENSE.md))
 with its full source, history, and CI configuration public, so a fork by
 anyone willing to pick it up needs no permission. That is the continuity
-plan, rather than a promise of a bus factor this project does not have;
-the OpenSSF badge's `bus_factor` criterion is recorded as unmet for the same
-reason in [`OPENSSF-IMPROVEMENTS.md`](OPENSSF-IMPROVEMENTS.md).
+plan; the OpenSSF badge's `bus_factor` criterion is recorded as unmet in
+[`OPENSSF-IMPROVEMENTS.md`](OPENSSF-IMPROVEMENTS.md).

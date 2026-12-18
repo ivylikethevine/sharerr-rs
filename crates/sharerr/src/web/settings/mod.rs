@@ -165,6 +165,8 @@ pub struct RpcClientForm {
     password: String,
     clear_password: Option<String>,
     label: String,
+    /// Deluge's form only.
+    skip_checking: Option<String>,
 }
 
 /// Which torrent client `torrent_backend` selects — its own tiny form,
@@ -480,6 +482,13 @@ async fn save_rpc_client(
             ]);
             if let Some(username_path) = username_path {
                 file.apply([Edit::str_or_unset(username_path, form.username.trim())]);
+            }
+            // Deluge is the one RPC-style client that can skip the hash check.
+            if backend == TorrentBackend::Deluge {
+                file.apply([Edit::bool(
+                    config_paths::DELUGE_SKIP_CHECKING,
+                    form.skip_checking.is_some(),
+                )]);
             }
             Ok(())
         },
@@ -1827,6 +1836,7 @@ async fn build_page(
         deluge_url: config.deluge.url.to_string(),
         deluge_password_set: is_set(secret_keys::DELUGE_PASSWORD),
         deluge_label: config.deluge.label.clone(),
+        deluge_skip_checking: config.deluge.skip_checking,
 
         seeding_upload_limit_kib: config
             .seeding

@@ -82,10 +82,8 @@ async fn mint_peer(
             .create_peer(label, &SecretString::from(key.clone()), scope)
             .await
             .map_err(|err| match err {
-                sharerr_store::StoreError::UserExists { username } => {
-                    format!("There is already a friend called {username:?}.")
-                }
-                sharerr_store::StoreError::InvalidUser(message) => message.to_owned(),
+                sharerr_store::StoreError::NameTaken { .. }
+                | sharerr_store::StoreError::InvalidInput(_) => err.to_string(),
                 err => format!("could not add that friend: {err}"),
             })?;
         Ok::<_, String>((peer, key))

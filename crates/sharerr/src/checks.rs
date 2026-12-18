@@ -496,7 +496,7 @@ pub fn check_library(library: &sharerr_core::config::LibraryConfig) -> DirOutcom
 
 /// What the torrent client turned out to be.
 #[derive(Debug)]
-pub enum QbitOutcome {
+pub enum ClientOutcome {
     NoCredential,
     CredentialUnreadable(String),
     BadUrl(String),
@@ -617,7 +617,7 @@ impl TorrentCredential {
 /// credential, via `secret` — the one place this decision is made.
 ///
 /// `sync::build_client`, `web::probe::torrent_client_badge`,
-/// `web::topology::client_node` and `commands::doctor::check_qbit` all route
+/// `web::topology::client_node` and `commands::doctor::check_client` all route
 /// through here rather than each reading both keys and calling
 /// [`TorrentCredential::choose`] themselves — four places that would
 /// otherwise drift on what "resolve the configured credential" means. `secret`
@@ -650,32 +650,32 @@ pub fn resolve_torrent_credential(
 /// Which client this talks to is a configuration choice, and the caller passes the
 /// already-resolved backend rather than guessing from the URL — two clients can
 /// perfectly well live on the same host.
-pub async fn check_qbit(
+pub async fn check_client(
     backend: TorrentBackend,
     url: &Url,
     username: Option<&str>,
     credential: Result<Option<TorrentCredential>, String>,
-) -> QbitOutcome {
+) -> ClientOutcome {
     let credential = match credential {
         Ok(Some(credential)) => credential,
-        Ok(None) => return QbitOutcome::NoCredential,
-        Err(reason) => return QbitOutcome::CredentialUnreadable(reason),
+        Ok(None) => return ClientOutcome::NoCredential,
+        Err(reason) => return ClientOutcome::CredentialUnreadable(reason),
     };
 
     let client = match build_torrent_client(backend, url, username, credential) {
         Ok(client) => client,
-        Err(reason) => return QbitOutcome::BadUrl(reason),
+        Err(reason) => return ClientOutcome::BadUrl(reason),
     };
 
     match client.version().await {
-        Ok(version) => QbitOutcome::Ready {
+        Ok(version) => ClientOutcome::Ready {
             version,
             kind: client.kind(),
             client,
         },
-        Err(err) if err.is_auth_failure() => QbitOutcome::AuthRejected,
-        Err(err) if err.is_unreachable() => QbitOutcome::Unreachable(error_chain(&err)),
-        Err(err) => QbitOutcome::Failed(error_chain(&err)),
+        Err(err) if err.is_auth_failure() => ClientOutcome::AuthRejected,
+        Err(err) if err.is_unreachable() => ClientOutcome::Unreachable(error_chain(&err)),
+        Err(err) => ClientOutcome::Failed(error_chain(&err)),
     }
 }
 

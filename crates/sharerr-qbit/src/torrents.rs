@@ -82,10 +82,12 @@ impl QbitClient {
                 // data somewhere other than where it sits.
                 .text("contentLayout", "Original")
                 .text("skip_checking", request.skip_checking.to_string())
-                .text("stopped", request.stopped.to_string())
-                // `paused` is the pre-5.0 spelling of `stopped`; sending both keeps
-                // one client working across the versions people actually run.
-                .text("paused", request.stopped.to_string());
+                // Sent rather than left out, so the operator's "do not start
+                // torrents" default cannot leave a share stopped. `paused` is the
+                // pre-5.0 spelling of `stopped`; sending both keeps one client
+                // working across the versions people actually run.
+                .text("stopped", "false")
+                .text("paused", "false");
 
             if let Some(category) = request.category {
                 form = form.text("category", category.to_owned());
@@ -245,7 +247,6 @@ impl QbitClient {
             })
             .await?;
         }
-        tracing::info!(hash, ?limits, "applied the configured seeding limits");
         Ok(())
     }
 

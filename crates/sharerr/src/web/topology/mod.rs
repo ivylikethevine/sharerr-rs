@@ -25,7 +25,7 @@ use super::templates::{
     AddressCell, ClientCheck, ClientMismatch, Edge, EdgeKind, EdgeStyle, Lane, Node, NodeIcon,
     NodeLine, NodeStatus, SwarmRow, TopologyPage, render,
 };
-use crate::checks::{self, ArrOutcome, DirOutcome, QbitOutcome};
+use crate::checks::{self, ArrOutcome, ClientOutcome, DirOutcome};
 use crate::gluetun::GluetunTarget;
 
 /// A label longer than this is cut with an ellipsis rather than left to blow
@@ -304,19 +304,18 @@ const MAX_MISMATCHES: usize = 20;
 /// torrent falls on — is testable without either. See `CLAUDE.md` on
 /// preferring store-backed logic as plain parameters.
 ///
-/// Hashes are compared lowercased: `TorrentSummary::hash` documents itself as
-/// lowercase hex, but a hash that came from a `.torrent` sharerr did not build
-/// has no such guarantee, and a case mismatch here would report every torrent
-/// as absent.
+/// Hashes are compared lowercase: every adapter reports `TorrentSummary::hash`
+/// so, and the stored side is folded here, since a case mismatch would report
+/// every torrent as absent.
 pub(crate) fn reconcile(
     expected: &[(String, String)],
     listed: &[sharerr_client::TorrentSummary],
 ) -> ClientCheck {
     use std::collections::HashMap;
 
-    let present: HashMap<String, bool> = listed
+    let present: HashMap<&str, bool> = listed
         .iter()
-        .map(|t| (t.hash.to_lowercase(), t.is_seeding))
+        .map(|t| (t.hash.as_str(), t.is_seeding))
         .collect();
 
     let mut absent = Vec::new();
@@ -324,7 +323,7 @@ pub(crate) fn reconcile(
     let mut confirmed = 0usize;
 
     for (hash, title) in expected {
-        match present.get(&hash.to_lowercase()) {
+        match present.get(hash.to_ascii_lowercase().as_str()) {
             Some(true) => confirmed += 1,
             Some(false) => idle.push(ClientMismatch {
                 title: title.clone(),
@@ -510,7 +509,7 @@ async fn client_node(
 
     let credential = checks::resolve_torrent_credential(&client, secret);
 
-    let outcome = checks::check_qbit(backend, client.url, client.login, credential).await;
+    let outcome = checks::check_client(backend, client.url, client.login, credential).await;
     let label = backend.display_name().to_owned();
 
     let mut lines = vec![address_line("url", client.url.to_string())];
@@ -521,12 +520,12 @@ async fn client_node(
         lines.push(address_line("public", public.to_string()));
     }
     // `Ready` carries the authenticated client precisely so a caller with more
-    // to ask does not build a second one — see `QbitOutcome::Ready`. This page
+    // to ask does not build a second one — see `ClientOutcome::Ready`. This page
     // has more to ask: every other check reports what sharerr *believes*, and
     // only the client can say what it is actually doing.
     let mut check = None;
     let status = match outcome {
-        QbitOutcome::Ready {
+        ClientOutcome::Ready {
             version,
             kind,
             client: connected,
@@ -536,7 +535,7 @@ async fn client_node(
             // different category is still seeding the file, and filtering here
             // would report it as absent. The hashes are the join key, so the
             // category adds nothing but a way to be wrong.
-            let reconciled = match connected.list(None).await {
+            let reconciled = match connected.list().await {
                 Ok(listed) => reconcile(&expected_seeding(items), &listed),
                 Err(err) => client_check_failed(sharerr_client::error_chain(&err)),
             };
@@ -559,7 +558,7 @@ async fn client_node(
                 NodeStatus::Ok
             }
         }
-        QbitOutcome::NoCredential => {
+        ClientOutcome::NoCredential => {
             lines.push(line("", "No credential stored"));
             NodeStatus::Error
         }
@@ -568,26 +567,26 @@ async fn client_node(
         // wrong port, refused connection, expired certificate — was already in
         // hand. `line` truncates to the node's width, and the node's <title>
         // repeats every line for the full text on hover.
-        QbitOutcome::CredentialUnreadable(reason) => {
+        ClientOutcome::CredentialUnreadable(reason) => {
             lines.push(line("", "Vault unreadable"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::BadUrl(reason) => {
+        ClientOutcome::BadUrl(reason) => {
             lines.push(line("", "Misconfigured"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::Unreachable(reason) => {
+        ClientOutcome::Unreachable(reason) => {
             lines.push(line("", "Unreachable"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::AuthRejected => {
+        ClientOutcome::AuthRejected => {
             lines.push(line("", "Credential rejected"));
             NodeStatus::Error
         }
-        QbitOutcome::Failed(reason) => {
+        ClientOutcome::Failed(reason) => {
             lines.push(line("", "Failed"));
             lines.push(line("why", reason));
             NodeStatus::Error

@@ -119,7 +119,8 @@ impl SeedOutcome {
 }
 
 pub struct Seeder {
-    pub qbit: Arc<dyn TorrentClient>,
+    /// Whichever torrent client is configured.
+    pub client: Arc<dyn TorrentClient>,
     pub category: String,
     pub tag: String,
     pub skip_checking: bool,
@@ -286,10 +287,10 @@ impl Seeder {
             upload_limit_kib: self.seeding.upload_limit_kib,
             ratio_limit: self.seeding.ratio_limit,
         });
-        self.qbit
+        self.client
             .add(&request)
             .await
-            .with_context(|| format!("adding {} to {}", paths.qbit.display(), self.qbit.kind()))?;
+            .with_context(|| format!("adding {}", paths.qbit.display()))?;
 
         Ok(match joined {
             Some(origin) => SeedOutcome::Joined {
@@ -400,10 +401,10 @@ impl Seeder {
             );
             return Ok(None);
         }
-        if torrent.info_hash_v2().is_some() && !self.qbit.kind().hybrid_torrents() {
+        if torrent.info_hash_v2().is_some() && !self.client.kind().hybrid_torrents() {
             tracing::info!(
                 info_hash,
-                client = %self.qbit.kind(),
+                client = %self.client.kind(),
                 "a friend's torrent of this file is hybrid, which this client reports by \
                  another hash — building one instead"
             );
@@ -429,12 +430,7 @@ impl Seeder {
         }
 
         let cached = sharerr_torrent::rewrite_announce(&bytes, announce)?;
-        let cache = torrent_file_path(&self.torrent_dir, &info_hash);
-        let target = cache.clone();
-        tokio::task::spawn_blocking(move || write_torrent_file(&target, &cached))
-            .await
-            .context("cache write task panicked")?
-            .with_context(|| format!("writing {}", cache.display()))?;
+        write_cached(&torrent_file_path(&self.torrent_dir, &info_hash), cached).await?;
 
         let upstream = foreign_tiers(&torrent, announce);
         let data = with_upstream(&bytes, announce, &upstream)?;
@@ -483,15 +479,10 @@ impl Seeder {
     /// Returns the tracker tiers the client's own copy came with, other than
     /// ours, when it had to be exported; empty when sharerr's cache answered.
     async fn adopt(&self, info_hash: &str, announce: &AnnounceSet) -> Result<Vec<String>> {
-        self.qbit
+        self.client
             .add_trackers(info_hash, announce.tiers())
             .await
-            .with_context(|| {
-                format!(
-                    "adding sharerr's tracker to {info_hash} in {}",
-                    self.qbit.kind()
-                )
-            })?;
+            .with_context(|| format!("adding sharerr's tracker to {info_hash}"))?;
 
         let path = torrent_file_path(&self.torrent_dir, info_hash);
         let cached = read_cached(&path)
@@ -505,17 +496,17 @@ impl Seeder {
         let bytes = match cached {
             Some(data) => data,
             None => self
-                .qbit
+                .client
                 .export(info_hash)
                 .await
-                .with_context(|| format!("exporting {info_hash} from {}", self.qbit.kind()))?
+                .with_context(|| format!("exporting {info_hash}"))?
                 .with_context(|| {
                     format!(
                         "{} already has a torrent covering this file ({info_hash}) but cannot \
                          hand back its .torrent, and sharerr has none cached — so there would \
                          be nothing to serve a friend who asked for it. Remove that torrent, \
                          or let sharerr add its own",
-                        self.qbit.kind()
+                        self.client.kind()
                     )
                 })?,
         };
@@ -553,16 +544,12 @@ impl Seeder {
         anyhow::ensure!(
             actual.eq_ignore_ascii_case(info_hash),
             "{} handed back a .torrent for {actual}, not {info_hash}",
-            self.qbit.kind()
+            self.client.kind()
         );
 
-        // Same writer as `build`'s cache, off the runtime for the same reason;
-        // unlike there, a failure is returned — nothing else holds these bytes.
-        let cached = path.clone();
-        tokio::task::spawn_blocking(move || write_torrent_file(&cached, &rewritten))
-            .await
-            .context("cache write task panicked")?
-            .with_context(|| format!("writing {}", path.display()))?;
+        // Unlike `build`'s cache write, a failure is returned — nothing else
+        // holds these bytes.
+        write_cached(&path, rewritten).await?;
 
         tracing::info!(
             info_hash,
@@ -650,7 +637,7 @@ impl Seeder {
                 data: rewritten,
                 ..
             } => {
-                if let Err(err) = tokio::fs::write(&path, &rewritten).await {
+                if let Err(err) = write_cached(&path, rewritten.clone()).await {
                     // The rewritten bytes are still handed to the client below; only
                     // the on-disk cache failed to update, and the next pass to touch
                     // this item will simply try the write again.
@@ -762,14 +749,12 @@ impl Seeder {
 
         let mut tiers = announce.tiers().to_vec();
         tiers.extend(upstream.iter().filter_map(|url| Url::parse(url).ok()));
-        self.qbit
+        self.client
             .set_trackers(info_hash, &tiers)
             .await
-            .with_context(|| format!("updating trackers in {}", self.qbit.kind()))?;
+            .context("updating trackers")?;
 
-        tokio::fs::write(&path, &rewritten)
-            .await
-            .with_context(|| format!("writing {}", path.display()))?;
+        write_cached(&path, rewritten).await?;
 
         tracing::info!(
             info_hash,
@@ -791,15 +776,16 @@ impl Seeder {
         announce: &AnnounceSet,
     ) -> Result<Option<Vec<String>>> {
         let Some(exported) = self
-            .qbit
+            .client
             .export(info_hash)
             .await
-            .with_context(|| format!("exporting {info_hash} from {}", self.qbit.kind()))?
+            .with_context(|| format!("exporting {info_hash}"))?
         else {
             return Ok(None);
         };
-        let exported = Torrent::read_from_bytes(&exported)
-            .with_context(|| format!("parsing {info_hash} as {} exported it", self.qbit.kind()))?;
+        let exported = Torrent::read_from_bytes(&exported).with_context(|| {
+            format!("parsing {info_hash} as {} exported it", self.client.kind())
+        })?;
         let path = torrent_file_path(&self.torrent_dir, info_hash);
         let ours: Vec<String> = match read_cached(&path)
             .await
@@ -842,7 +828,7 @@ impl Seeder {
         let announce = announce.clone();
         let torrent_dir = self.torrent_dir.clone();
         let private = self.seeding.private;
-        let hybrid = self.seeding.hybrid && self.qbit.kind().hybrid_torrents();
+        let hybrid = self.seeding.hybrid && self.client.kind().hybrid_torrents();
         // Owned: the closure below outlives this frame on a blocking thread.
         let media = media.cloned();
         let wants_sidecars = self.sidecar_roots.iter().any(|root| path.starts_with(root));
@@ -916,7 +902,7 @@ impl Seeder {
         }
 
         for torrent in torrents.iter().filter(|t| could_contain(t, target)) {
-            let files = match self.qbit.files(&torrent.hash).await {
+            let files = match self.client.files(&torrent.hash).await {
                 Ok(files) => files,
                 Err(err) => {
                     // One unreadable torrent must not stop the search; the worst
@@ -981,6 +967,16 @@ fn write_torrent_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     std::fs::write(path, data)
+}
+
+/// [`write_torrent_file`] off the runtime: the one way the `.torrent` cache
+/// is written from async code.
+async fn write_cached(path: &Path, data: Vec<u8>) -> Result<()> {
+    let target = path.to_path_buf();
+    tokio::task::spawn_blocking(move || write_torrent_file(&target, &data))
+        .await
+        .context("cache write task panicked")?
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// The `.torrent` at `path`, or `None` when nothing is cached there.

@@ -79,7 +79,7 @@ impl Store {
         .bind(now)
         .fetch_one(self.pool())
         .await
-        .map_err(|err| StoreError::from_insert(err, &username))
+        .map_err(|err| StoreError::from_insert(err, "user", &username))
     }
 
     /// Check a login. `false` covers both a wrong password and an unknown user —
@@ -184,7 +184,7 @@ fn validate_password(password: &SecretString) -> Result<()> {
     // message a human can act on. This only guarantees the store never persists a
     // hash of nothing.
     if password.expose_secret().is_empty() {
-        return Err(StoreError::InvalidUser("password must not be empty"));
+        return Err(StoreError::InvalidInput("password must not be empty"));
     }
     Ok(())
 }
@@ -483,7 +483,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, StoreError::UserExists { username } if username == "operator"),
+            matches!(&err, StoreError::NameTaken { noun: "user", name } if name == "operator"),
             "got {err:?}"
         );
     }
@@ -507,7 +507,7 @@ mod tests {
             assert!(
                 matches!(
                     store.create_user(blank, &secret(&fresh_password())).await,
-                    Err(StoreError::InvalidUser(_))
+                    Err(StoreError::InvalidInput(_))
                 ),
                 "{blank:?} should be refused"
             );
@@ -516,7 +516,7 @@ mod tests {
         // is the empty-password rejection itself, not a stand-in credential.
         assert!(matches!(
             store.create_user("someone", &secret("")).await,
-            Err(StoreError::InvalidUser(_))
+            Err(StoreError::InvalidInput(_))
         ));
     }
 

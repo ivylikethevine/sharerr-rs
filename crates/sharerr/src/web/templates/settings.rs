@@ -170,6 +170,7 @@ pub struct SettingsPage {
     /// there is no username beside it.
     pub deluge_password_set: bool,
     pub deluge_label: String,
+    pub deluge_skip_checking: bool,
 
     /// Per-torrent upload cap in KiB/s, applied at add time. Empty when unset —
     /// see [`sharerr_core::config::SeedingConfig::upload_limit_kib`].

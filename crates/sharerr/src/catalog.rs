@@ -95,25 +95,29 @@ pub async fn catalog(State(state): State<Arc<ServeState>>, caller: Caller) -> Re
         Err((status, reason)) => return (status, reason).into_response(),
     };
 
+    /// [`Catalog`] on the way out, its entries serialised once.
+    #[derive(Serialize)]
+    struct Served {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token: Option<String>,
+        entries: Vec<CatalogItem>,
+    }
+
+    let token = matched.download_token().map(str::to_owned);
     let entries = matched
         .items
-        .iter()
+        .into_iter()
         .filter_map(|item| {
-            let item = CatalogItem {
-                info_hash: item.info_hash.clone()?.to_ascii_lowercase(),
-                spec: item.spec.clone(),
-                ids: item.ids.clone(),
+            Some(CatalogItem {
+                info_hash: item.info_hash?.to_ascii_lowercase(),
+                spec: item.spec,
+                ids: item.ids,
                 size: item.size,
                 private: item.private,
-            };
-            serde_json::to_value(item).ok()
+            })
         })
         .collect();
-    axum::Json(Catalog {
-        token: matched.download_token().map(str::to_owned),
-        entries,
-    })
-    .into_response()
+    axum::Json(Served { token, entries }).into_response()
 }
 
 /// Pull one friend's catalog from `base` with the key they issued us, and

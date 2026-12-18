@@ -33,8 +33,8 @@ run elsewhere. The full comparison is
    cp .env.example .env
    ```
 
-   - `SHARERR_MASTER_KEY`: generate once with `openssl rand -base64 32` and
-     keep it; losing it loses every stored credential.
+   - `SHARERR_MASTER_KEY`: see
+     [what every layout needs](../README.md#what-every-layout-needs).
    - `MEDIA_PATH`: the library on the host. Sonarr and Radarr get its `tv/`
      and `movies/` subdirectories; qBittorrent and sharerr get the whole tree
      read-only, at `/downloads` and `/media`.
@@ -96,9 +96,6 @@ run elsewhere. The full comparison is
 - **The WebUIs are on loopback on purpose.** qBittorrent (8080), Sonarr (8989)
   and Radarr (7878) are published to `127.0.0.1` only. Reach them over SSH
   forwarding or a reverse proxy.
-- **Nothing else goes in `environment:`.** Any `SHARERR_*` variable pins its
-  setting, and the Settings page then renders that field disabled and
-  discards a save. Configure in `config/sharerr.toml` or the UI.
 - **`skip_checking = true` trusts the mappings.** While you are still proving
   the `[[path_map]]` entries right, set it `false` so qBittorrent verifies
   the data instead of seeding a mismatch

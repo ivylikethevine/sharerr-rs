@@ -341,7 +341,7 @@ impl Store {
         .bind(scope.as_str())
         .fetch_one(self.pool())
         .await
-        .map_err(|err| StoreError::from_insert(err, &label))?;
+        .map_err(|err| StoreError::from_insert(err, "friend", &label))?;
 
         row_to_peer(&row)
     }
@@ -937,7 +937,10 @@ mod tests {
             .unwrap();
 
         let err = store.create_peer("Sam", &key("two"), PeerScope::All).await;
-        assert!(matches!(err, Err(StoreError::UserExists { .. })), "{err:?}");
+        assert!(
+            matches!(err, Err(StoreError::NameTaken { noun: "friend", .. })),
+            "{err:?}"
+        );
     }
 
     /// Whisparr's files are episodes structurally, so a naive "is this an episode"
@@ -970,7 +973,7 @@ mod tests {
     async fn a_blank_label_is_refused() {
         let store = store().await;
         let err = store.create_peer("   ", &key("one"), PeerScope::All).await;
-        assert!(matches!(err, Err(StoreError::InvalidUser(_))), "{err:?}");
+        assert!(matches!(err, Err(StoreError::InvalidInput(_))), "{err:?}");
     }
 
     #[tokio::test]

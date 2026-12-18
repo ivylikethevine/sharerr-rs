@@ -44,6 +44,14 @@ async fn main() -> Result<()> {
     let args = Cli::parse();
     init_tracing(args.verbose, args.log_format);
 
+    // These two read no configuration, so a broken `sharerr.toml` is no
+    // concern of theirs and is not reported.
+    match &args.command {
+        Command::Preview(preview) => return commands::preview::run(preview.bind).await,
+        Command::Openapi(openapi) => return commands::openapi::run(openapi.output.as_deref()),
+        _ => {}
+    }
+
     // Deliberately not fatal: aborting every subcommand on a malformed `sharerr.toml`
     // would mean a restart loop for the containerised `serve`, with no HTTP surface —
     // and the web UI is how an operator would fix the file. So the failure is loud
@@ -76,9 +84,7 @@ async fn main() -> Result<()> {
         Command::Account(AccountCommand::DisableTotp { login }) => {
             commands::account::disable_totp(&config, &login).await
         }
-        Command::Preview(args) => commands::preview::run(args.bind).await,
-        // Before the config is even consulted, in spirit: this reads nothing.
-        Command::Openapi(args) => commands::openapi::run(args.output.as_deref()),
+        Command::Preview(_) | Command::Openapi(_) => unreachable!("dispatched above"),
     }
 }
 

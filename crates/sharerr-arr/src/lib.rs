@@ -11,7 +11,7 @@
 //!
 //! let url = "http://localhost:8989".parse().expect("literal url");
 //! let client = sharerr_arr::ArrClient::new(MediaSource::Sonarr, &url, SecretString::from("key"))?;
-//! for item in client.discover("sharerr").await? {
+//! for item in client.discover_with_audience("sharerr").await?.items {
 //!     println!("{} -> {}", item.spec, item.arr_path.display());
 //! }
 //! # Ok(())

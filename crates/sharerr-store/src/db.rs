@@ -77,16 +77,19 @@ pub enum StoreError {
     #[error("too many concurrent password checks — try again shortly")]
     TooBusy,
 
-    #[error("a user named {username:?} already exists")]
-    UserExists { username: String },
+    /// A name the UNIQUE constraint refused: a username or a friend's label,
+    /// which `noun` names.
+    #[error("there is already a {noun} called {name:?}")]
+    NameTaken { noun: &'static str, name: String },
 
-    /// Rejected before hashing. `&'static str` rather than `String` because every
-    /// one of these is a fixed message safe to render straight back to the form.
+    /// A name or password rejected before anything was written. `&'static str`
+    /// rather than `String` because every one of these is a fixed message safe
+    /// to render straight back to the form.
     #[error("{0}")]
-    InvalidUser(&'static str),
+    InvalidInput(&'static str),
 
     /// A gossip URL that failed to parse. Carries the offending value because,
-    /// unlike [`Self::InvalidUser`], the message isn't a fixed string —
+    /// unlike [`Self::InvalidInput`], the message isn't a fixed string —
     /// [`Store::set_peer_gossip_url`](crate::Store::set_peer_gossip_url) is
     /// the one place that validates a friend's advertised URL, so both
     /// `web::peers::set_gossip` and the `[[peers]]` bootstrap importer get
@@ -100,11 +103,13 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    /// An `INSERT` failure, naming `name` when the UNIQUE constraint refused it.
-    pub(crate) fn from_insert(err: sqlx::Error, name: &str) -> Self {
+    /// An `INSERT` failure, naming the `noun` called `name` when the UNIQUE
+    /// constraint refused it.
+    pub(crate) fn from_insert(err: sqlx::Error, noun: &'static str, name: &str) -> Self {
         match &err {
-            sqlx::Error::Database(db) if db.is_unique_violation() => Self::UserExists {
-                username: name.to_owned(),
+            sqlx::Error::Database(db) if db.is_unique_violation() => Self::NameTaken {
+                noun,
+                name: name.to_owned(),
             },
             _ => Self::Sql(err),
         }
@@ -919,10 +924,10 @@ pub(crate) fn validate_name(
 ) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(StoreError::InvalidUser(blank_msg));
+        return Err(StoreError::InvalidInput(blank_msg));
     }
     if trimmed.chars().count() > 64 {
-        return Err(StoreError::InvalidUser(long_msg));
+        return Err(StoreError::InvalidInput(long_msg));
     }
     Ok(trimmed.to_owned())
 }

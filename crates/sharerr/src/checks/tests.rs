@@ -500,10 +500,13 @@ fn torrent_credential_prefers_an_api_key_over_a_password() {
 async fn check_qbit_distinguishes_a_missing_from_an_unreadable_credential() {
     let url = Url::parse("http://localhost:8080").unwrap();
 
-    let missing = check_qbit(TorrentBackend::Qbittorrent, &url, None, Ok(None)).await;
-    assert!(matches!(missing, QbitOutcome::NoCredential), "{missing:?}");
+    let missing = check_client(TorrentBackend::Qbittorrent, &url, None, Ok(None)).await;
+    assert!(
+        matches!(missing, ClientOutcome::NoCredential),
+        "{missing:?}"
+    );
 
-    let unreadable = check_qbit(
+    let unreadable = check_client(
         TorrentBackend::Qbittorrent,
         &url,
         None,
@@ -511,7 +514,7 @@ async fn check_qbit_distinguishes_a_missing_from_an_unreadable_credential() {
     )
     .await;
     assert!(
-        matches!(unreadable, QbitOutcome::CredentialUnreadable(_)),
+        matches!(unreadable, ClientOutcome::CredentialUnreadable(_)),
         "{unreadable:?}"
     );
 }
@@ -528,7 +531,7 @@ async fn check_qbit_signs_in_and_reports_the_version() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(
+    let outcome = check_client(
         TorrentBackend::Qbittorrent,
         &base(&server),
         None,
@@ -537,7 +540,7 @@ async fn check_qbit_signs_in_and_reports_the_version() {
     .await;
 
     match outcome {
-        QbitOutcome::Ready { version, kind, .. } => {
+        ClientOutcome::Ready { version, kind, .. } => {
             assert_eq!(version, "v5.2.3");
             assert_eq!(kind, ClientKind::QBittorrent);
         }
@@ -572,7 +575,7 @@ async fn check_qbit_reports_a_rejected_key_as_auth_rejected() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(
+    let outcome = check_client(
         TorrentBackend::Qbittorrent,
         &base(&server),
         None,
@@ -580,7 +583,10 @@ async fn check_qbit_reports_a_rejected_key_as_auth_rejected() {
     )
     .await;
 
-    assert!(matches!(outcome, QbitOutcome::AuthRejected), "{outcome:?}");
+    assert!(
+        matches!(outcome, ClientOutcome::AuthRejected),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -590,10 +596,10 @@ async fn check_qbit_reports_an_unreachable_client_as_unreachable() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(TorrentBackend::Qbittorrent, &url, None, credential).await;
+    let outcome = check_client(TorrentBackend::Qbittorrent, &url, None, credential).await;
 
     assert!(
-        matches!(outcome, QbitOutcome::Unreachable(_)),
+        matches!(outcome, ClientOutcome::Unreachable(_)),
         "{outcome:?}"
     );
 }

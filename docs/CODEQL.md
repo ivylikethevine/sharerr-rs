@@ -1,19 +1,47 @@
 # CodeQL findings
 
-The durable record of CodeQL findings that were resolved by something other
-than an obvious fix: what the query flagged, why, and what changed in
-response. CodeQL has no in-source suppression, so a finding is either fixed
-or dismissed in the Security tab, and in both cases the reasoning lives here
-rather than in a comment the query cannot read. How CodeQL runs, in CI and
-locally, is in [`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs); what is in
-and out of scope for a security report is in [`SECURITY.md`](SECURITY.md).
+How a CodeQL finding is handled, and the durable record of those resolved by
+something other than an obvious fix: what the query flagged, why, and what
+changed in response. Which workflow runs CodeQL is in
+[`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs); what is in and out of scope
+for a security report is in [`SECURITY.md`](SECURITY.md).
 
 ## Contents
 
+- [How a finding is handled](#how-a-finding-is-handled)
 - [Path injection on the config path](#path-injection-on-the-config-path)
 - [Cleartext logging of vault key names](#cleartext-logging-of-vault-key-names)
 - [Insecure cookie on the session cookie](#insecure-cookie-on-the-session-cookie)
 - [Unsafe deserialization in the *arr webhook](#unsafe-deserialization-in-the-arr-webhook)
+
+## How a finding is handled
+
+**There is no in-source suppression.** A `// codeql[...]` or `// lgtm[...]`
+comment does nothing. A finding is either fixed so the flagged value no longer
+exists (`sharerr_testkit::mock::rpc_credentials` replaced hard-coded Basic
+Auth literals across two test suites) or dismissed in the Security tab, with
+its reason recorded on this page; the
+[path-injection entry](#path-injection-on-the-config-path) is the model. A
+dismissal is bound to the flagged line's fingerprint: moving the line to
+another file brings the finding back as new.
+
+**A pull request's CodeQL check shows only alerts on lines its diff
+touched.** A full run shows findings no pull request ever did, most of them
+test literals or redaction-proving `Debug` prints that the Rust queries read
+as a secret reaching a sink. Before treating a "cleartext logging" or
+"hard-coded cryptographic value" finding as new behaviour, check whether the
+flagged line predates the change.
+
+**`./scripts/run_codeql.sh` runs the CI analysis locally** (a one-time CLI
+download; the script's header says from where). It is slow, so not part of
+`scripts/check.sh`; run it before pushing anything that touches crypto,
+secret handling or a workflow file. It needs the toolchain's `rust-src`
+component, without which every `format!`, `assert!` and `panic!` fails to
+expand and the report reads clean whatever the tree holds; the script refuses
+to run without it, and `SKIP_RUST_SRC_CHECK=1` overrides that at the cost of
+a result that means nothing. Even a healthy run models `log::`, `println!`
+and `panic!` as logging sinks but not `tracing::`, so a local zero is not
+evidence the Security tab is empty.
 
 ## Path injection on the config path
 

@@ -232,6 +232,7 @@ async fn save_transmission_writes_url_username_and_label_to_the_config_file() {
             password: String::new(),
             clear_password: None,
             label: "shared".to_owned(),
+            skip_checking: None,
         }),
     )
     .await;
@@ -268,6 +269,7 @@ async fn save_deluge_writes_url_and_label_and_never_a_username() {
             password: String::new(),
             clear_password: None,
             label: "shared".to_owned(),
+            skip_checking: None,
         }),
     )
     .await;
@@ -306,6 +308,7 @@ fn save_transmission_rejects_when_the_vault_will_not_open_rather_than_write_a_pa
                     password: "hunter2".to_owned(),
                     clear_password: None,
                     label: "shared".to_owned(),
+                    skip_checking: None,
                 }),
             )
             .await;
@@ -335,6 +338,7 @@ async fn save_rtorrent_writes_url_username_and_label_to_the_config_file() {
             password: String::new(),
             clear_password: None,
             label: "shared".to_owned(),
+            skip_checking: None,
         }),
     )
     .await;
@@ -372,6 +376,7 @@ async fn save_rtorrent_preserves_the_exact_rpc_path() {
             password: String::new(),
             clear_password: None,
             label: String::new(),
+            skip_checking: None,
         }),
     )
     .await;
@@ -403,6 +408,7 @@ fn save_rtorrent_rejects_when_the_vault_will_not_open_rather_than_write_a_partia
                     password: "hunter2".to_owned(),
                     clear_password: None,
                     label: "shared".to_owned(),
+                    skip_checking: None,
                 }),
             )
             .await;

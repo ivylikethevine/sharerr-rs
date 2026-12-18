@@ -386,7 +386,7 @@ impl Syncer {
         // know which client it is driving.
         let client_config = config.torrent_client();
         let seeder = Seeder {
-            qbit: Arc::clone(&qbit),
+            client: Arc::clone(&qbit),
             category: client_config.category.to_owned(),
             tag: client_config.tag.to_owned(),
             skip_checking: client_config.skip_checking,
@@ -499,15 +499,10 @@ impl Syncer {
             false
         } else {
             self.seeder
-                .qbit
+                .client
                 .set_limits(hash, &goal)
                 .await
-                .with_context(|| {
-                    format!(
-                        "applying seeding limits to {hash} in {}",
-                        self.seeder.qbit.kind()
-                    )
-                })?;
+                .with_context(|| format!("applying seeding limits to {hash}"))?;
             true
         };
         self.limits_memo()?.applied.insert(hash.to_owned());
@@ -568,7 +563,7 @@ impl Syncer {
         // sharerr's back is simply absent here and gets re-added.
         let (discovery, torrents, known_items, stamps, ends, origins) = tokio::join!(
             self.discover(),
-            self.seeder.qbit.list(None),
+            self.seeder.client.list(),
             self.store.all_items(),
             self.store.file_stamps(),
             self.store.share_ends(),
@@ -611,22 +606,19 @@ impl Syncer {
             }
         }
 
-        let torrents =
-            torrents.with_context(|| format!("listing torrents in {}", self.seeder.qbit.kind()))?;
-        // Hashes are compared lowercase. Both sides are folded once here —
-        // the stored side while `known` is built below — rather than per item
-        // in `share`. Every writer already produces lowercase hex, so folding
-        // the stored hash in place changes nothing that is looked up by it.
+        let torrents = torrents.context("listing torrents")?;
+        // Hashes are compared lowercase: every adapter reports them so, and the
+        // stored side is folded while `known` is built below rather than per
+        // item in `share`. Every writer already produces lowercase hex, so
+        // folding the stored hash in place changes nothing looked up by it.
         //
         // Keyed by hash for two things at once: whether the torrent is still
         // live (key presence — a plain `HashSet` would otherwise sit beside
         // this and say nothing a lookup here doesn't), and what the client
         // itself reports for its ratio, read on the Unchanged fast path below
         // and written to the store via `Store::set_ratio`.
-        let live: HashMap<String, &sharerr_client::TorrentSummary> = torrents
-            .iter()
-            .map(|t| (t.hash.to_ascii_lowercase(), t))
-            .collect();
+        let live: HashMap<String, &sharerr_client::TorrentSummary> =
+            torrents.iter().map(|t| (t.hash.clone(), t)).collect();
 
         let known: HashMap<(MediaSource, i64), SharedItem> = known_items?
             .into_iter()
@@ -988,48 +980,32 @@ impl Syncer {
         // A joined friend's torrent counts as reused: no new swarm was started.
         // It is sharerr's own, limits and withdrawal included, when sharerr
         // handed it to the client after checking it piece for piece.
-        let (step, private, stamp, created, info_hash_v2, origin) = match outcome {
+        //
+        // `added` is `(private, info_hash_v2)` of a torrent sharerr handed the
+        // client itself, the one case that is sharerr's own.
+        let (step, added, origin) = match outcome {
             SeedOutcome::Added {
                 private,
                 info_hash_v2,
                 ..
-            } => (
-                Step::Added,
-                Some(private),
-                stamp_before_seed,
-                true,
-                info_hash_v2,
-                None,
-            ),
-            SeedOutcome::Reused { upstream, .. } => (
-                Step::Reused,
-                None,
-                None,
-                false,
-                None,
-                Some(ItemOrigin {
+            } => (Step::Added, Some((private, info_hash_v2)), None),
+            SeedOutcome::Reused { upstream, .. } => {
+                let origin = ItemOrigin {
                     peer_id: None,
                     upstream,
-                }),
-            ),
-            SeedOutcome::Joined {
-                origin,
-                added: Some(added),
-                ..
-            } => (
+                };
+                (Step::Reused, None, Some(origin))
+            }
+            SeedOutcome::Joined { origin, added, .. } => (
                 Step::Reused,
-                Some(added.private),
-                stamp_before_seed,
-                true,
-                added.info_hash_v2,
+                added.map(|added| (added.private, added.info_hash_v2)),
                 Some(origin),
             ),
-            SeedOutcome::Joined {
-                origin,
-                added: None,
-                ..
-            } => (Step::Reused, None, None, false, None, Some(origin)),
         };
+        let created = added.is_some();
+        let stamp = stamp_before_seed.filter(|_| created);
+        let (private, info_hash_v2) =
+            added.map_or((None, None), |(private, v2)| (Some(private), v2));
         self.store
             .set_seeding(
                 item.source,
@@ -1108,6 +1084,14 @@ impl Syncer {
             // makes for them, which is what saves the second UPDATE most passes
             // would otherwise pay.
             Ok(AnnounceRefresh::Current | AnnounceRefresh::Updated) => {
+                // A steady library confirms the same values every pass: skip
+                // the write transaction when nothing would change.
+                let unchanged = known.announce_token_fp.as_deref() == token_fp
+                    && known.achieved_ratio == ratio
+                    && known.ratio_limit_reported == ratio_limit;
+                if unchanged {
+                    return;
+                }
                 if let Err(err) = self
                     .store
                     .confirm_seeding(item.source, item.file_id, token_fp, ratio, ratio_limit)
@@ -1129,7 +1113,7 @@ impl Syncer {
                     info_hash = %hash,
                     "no cached .torrent to confirm the announce URL against"
                 );
-                self.record_ratio(item, ratio, ratio_limit).await;
+                self.record_ratio(item, known, ratio, ratio_limit).await;
             }
             Err(err) => {
                 tracing::warn!(
@@ -1137,7 +1121,7 @@ impl Syncer {
                     error = format!("{err:#}"),
                     "could not refresh announce URLs"
                 );
-                self.record_ratio(item, ratio, ratio_limit).await;
+                self.record_ratio(item, known, ratio, ratio_limit).await;
             }
         }
     }
@@ -1182,7 +1166,17 @@ impl Syncer {
     /// announce comparison confirmed nothing to fold it into via
     /// `Store::confirm_seeding` — see [`Self::share`]. A write failure is a
     /// warning, not a failed item: the torrent is still seeding either way.
-    async fn record_ratio(&self, item: &Discovered, ratio: Option<f64>, ratio_limit: Option<f64>) {
+    /// Nothing is written when the stored values already match.
+    async fn record_ratio(
+        &self,
+        item: &Discovered,
+        known: &SharedItem,
+        ratio: Option<f64>,
+        ratio_limit: Option<f64>,
+    ) {
+        if known.achieved_ratio == ratio && known.ratio_limit_reported == ratio_limit {
+            return;
+        }
         if let Err(err) = self
             .store
             .set_ratio(item.source, item.file_id, ratio, ratio_limit)
@@ -1253,16 +1247,9 @@ impl Syncer {
         item: &SharedItem,
     ) -> Result<(), sharerr_store::StoreError> {
         match (&item.info_hash, item.created_by_sharerr) {
-            (Some(hash), true) => {
-                if let Err(err) = self.seeder.qbit.remove(hash).await {
-                    // Worth continuing: marking the row Unshared is still correct, and
-                    // the torrent can be cleaned up by hand.
-                    // The client's own name, not a hardcoded one: this field is a
-                    // `dyn TorrentClient` and may well be Transmission.
-                    let client = self.seeder.qbit.kind();
-                    tracing::warn!(%hash, %err, %client, "could not remove the torrent from the client");
-                }
-            }
+            // Worth continuing on a failure: marking the row Unshared is still
+            // correct, and the torrent can be cleaned up by hand.
+            (Some(_), true) => self.remove_own_torrent(item, "").await,
             (Some(hash), false) => tracing::info!(
                 %hash,
                 item = %item.spec,
@@ -1299,18 +1286,22 @@ impl Syncer {
         &self,
         item: &SharedItem,
     ) -> Result<(), sharerr_store::StoreError> {
-        if let (Some(hash), true) = (&item.info_hash, item.created_by_sharerr)
-            && let Err(err) = self.seeder.qbit.remove(hash).await
-        {
-            let client = self.seeder.qbit.kind();
-            tracing::warn!(
-                %hash, %err, %client,
-                "could not remove the torrent from the client before rebuilding"
-            );
-        }
+        self.remove_own_torrent(item, " before rebuilding").await;
         self.store
             .reset_for_rebuild(item.source, item.file_id)
             .await
+    }
+
+    /// Remove `item`'s torrent from the client when sharerr added it, and warn
+    /// (naming the client, `when` appended) when the client refuses.
+    async fn remove_own_torrent(&self, item: &SharedItem, when: &str) {
+        let (Some(hash), true) = (&item.info_hash, item.created_by_sharerr) else {
+            return;
+        };
+        if let Err(err) = self.seeder.client.remove(hash).await {
+            let client = self.seeder.client.kind();
+            tracing::warn!(%hash, %err, %client, "could not remove the torrent from the client{when}");
+        }
     }
 }
 

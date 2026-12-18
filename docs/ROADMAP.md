@@ -31,8 +31,18 @@ Verified:
 - `scripts/check.sh --fast terraform` passes, `tofu fmt -check` and
   `tofu validate` over all five lighthouse modules included, on OpenTofu
   1.12.6. The mise lock pins `tofu` and `ci.yml` installs it.
+- The simplification bug fixes (commit `db795482f50b52284e4d0d1e7e173f98bd0191c4`):
+  clippy clean on the workspace; every crate's tests pass but `sharerr`'s,
+  where 1,096 pass and the 13 that fail are `Jail` tests whose temp dirs land
+  on the agent sandbox's read-only `/tmp` (16CPU/60GB).
 
 Not done or not run:
+
+- The simplifications since that commit (13 to 15, 41 to 44, 46 to 48, 50,
+  51, 57, 62 to 64, 66, half of 71, and docs 115 to 125): clippy is clean
+  on the workspace and every crate's tests but `sharerr`'s pass; `sharerr`'s
+  own suite has not run on them, and the markdown checks have not run on the
+  docs.
 
 - The full `scripts/check.sh` (msrv, coverage) on items 12 and 27 to 31.
 - The pinned OpenTofu 1.13.11, locally or in `ci.yml`'s terraform step.
@@ -41,13 +51,13 @@ Not done or not run:
   build, and their effect on build and mutant times (5), are not measured.
 
 Open questions: who may call the local hooks (6), and the held-back
-simplifications (11 to 18, 32 to 106, 115 to 125).
+simplifications (11 to 18, 36 to 106).
 
 ## Order of work
 
 - The items under Now: 4, which publishes outside the repo and so starts on
   the maintainer's word, and 5 a phase at a time.
-- 6, 11 to 18, 32 to 106 and 115 to 125 once their decisions are made; 7
+- 6, 11 to 18 and 36 to 106 once their decisions are made; 7
   once Prowlarr allows it.
 - The items under Later are not scheduled.
 
@@ -113,25 +123,11 @@ behaviour; each waits on a decision.
 11. **A `light-dark()` palette** in `web/assets/style.css`. Removes about 60
     lines and narrows browser support to May 2024 and later.
 
-<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
-
-13. **Dispatch `preview` and `openapi` before the config loads** in
-    `main.rs`. Drops the error log on a bad config.
-
-Five held back from the `sharerr-store` simplification pass, since each
+Three held back from the `sharerr-store` simplification pass, since each
 changes behaviour. Each is TBD.
 
-14. **Skip a seeding row's write when nothing changed.** TBD. `confirm_seeding`
-    and `set_ratio` (`sharerr-store/src/db.rs`) rewrite every seeding row on
-    every sync pass, one write transaction each, because `item_update!` always
-    bumps `updated_at`; the caller (`sync/mod.rs`) already holds the stored
-    fingerprint and ratio to compare. Skipping stops `updated_at` moving on an
-    unchanged item.
-15. **Entity-neutral store errors.** TBD. A duplicate or invalid friend name
-    comes back as `UserExists` or `InvalidUser`, whose text says "user", so
-    `web/peers.rs` rewrites the message. A `NameTaken`/`InvalidInput` pair, or
-    `from_insert` taking the noun, fixes it at the source and changes the
-    rendered text.
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 16. **One long-lived `Vault` in `ServeState`.** TBD. Every `Vault::open` runs
     the Argon2 derivation (about 16 ms and 19 MiB): each Diagnostics and
     Topology render, each probe's `WebState::secret`, each gossip round, and
@@ -175,36 +171,24 @@ marks the ones whose fix does.
 
 <!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-41. **`TorrentSummary::new` lowercases the hash.** TBD. Three adapters
-    lowercase, qBittorrent does not, and `sync` and Topology lowercase again.
-42. **One client-kind enum with capabilities.** TBD. `skip_checking` lives in
-    three places; config forces it off for non-qBittorrent clients, so the
-    adapters' warnings never fire and Deluge's `seed_mode` is dead.
-    `ClientKind` duplicates `TorrentBackend`.
-43. **Drop dead summary and add fields.** TBD. Changes behaviour. Nothing
-    reads `TorrentSummary::category` or `tags`, `list(category)` serves one
-    doctor count, and `AddRequest::stopped` is never true.
-44. **Drop dead public items in the client crates.** TBD. Used only by tests:
-    `RpcConnection::endpoint`, `MAX_ERROR_BODY`, the two per-field
-    `AddRequest` limit setters and `ArrClient::discover`. qBittorrent's wire
-    methods are public because `tests/webui.rs` drives them, so narrowing
-    them moves those tests into the crate.
+42. **`ClientKind` and `TorrentBackend` as one enum.** TBD. The two name the
+    same four clients; merging them makes `sharerr-client` depend on
+    `sharerr-core`.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 45. **Default trait methods for adding trackers.** TBD. The read-modify-write
-    is written twice, and `set_trackers(&[])` differs per client.
-46. **The default `set_limits` logs once.** TBD. Four adapters each log
-    "seeding limits applied" and re-apply limits after an add.
-47. **Drop the "in {kind}" error prefix.** TBD. Changes behaviour. Nine
-    callers in `sync` add it to errors that already name the client.
-48. **Rename qBittorrent-named shared code.** TBD. `Seeder.qbit`,
-    `ResolvedPaths::qbit`, `QbitOutcome` and `check_qbit` serve all four
-    clients.
+    is written twice, and `set_trackers(&[])` differs per client. Transmission
+    keeps a tierless text list and Deluge tiered objects, so a shared default
+    needs a read-and-write-tiers pair of its own.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 49. **One shared `Failure` type.** TBD. Two checks sort errors into
     unreachable, auth-rejected or other, and four renderers split them again.
-50. **An `ensure_label` trait method.** TBD. Doctor builds a second
-    qBittorrent client just to check categories.
-51. **Deluge matches `RpcError` before text.** TBD. It reads an RPC error by
-    searching the flattened text, and `apply_label`'s doc sits on
-    `write_trackers`.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 52. **One process-wide `reqwest::Client`.** TBD. Each constructor builds its
     own, so a page load or test button pays a TLS handshake and a rebuild
     drops warm pools; friend traffic has three more.
@@ -223,8 +207,9 @@ marks the ones whose fix does.
 56. **The \*arr walks set the source once.** TBD. Each stamps its own source
     and clones the tag list per file, and the Whisparr and Readarr probes run
     one after the other.
-57. **Deluge remembers created labels.** TBD. Changes behaviour. It sends
-    `label.add` on every add.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 58. **rTorrent's `content_path` for a closed torrent.** TBD. Changes
     behaviour. It reports `d.base_path`, which rTorrent leaves empty while a
     torrent is closed; the shared `content_path(directory, name)` is wrong for
@@ -241,16 +226,11 @@ marks the ones whose fix does.
     path parses it up to four times, `with_upstream` re-implements
     `rewrite_announce`, and the factory sets announce fields three ways;
     `Torrent::set_announce` and `AnnounceSet::followed_by`.
-62. **`share()` without the six-element tuple.** TBD. A 42-line match unpacks
-    it, and the item's path is resolved twice.
-63. **`write_cached` beside `read_cached`.** TBD. The `.torrent` cache is
-    written three ways.
-64. **One "remove our own torrent".** TBD. `unshare_one` and
-    `prepare_rebuild` each write it.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
 65. **Feed rendering without throwaway strings.** TBD. It allocates per item,
     and jackett and torznab each list the ten media fields.
-66. **Serialise the catalog once.** TBD. It is serialised twice and clones
-    fields it could move (`catalog.rs`).
 
 <!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
@@ -264,8 +244,9 @@ marks the ones whose fix does.
     page fields, and `save_rpc_client`'s match restates the config.
 70. **One builder for the qBittorrent and tracker fields.** TBD. Settings and
     the wizard each build them, and the wizard copies the tracker form.
-71. **Handlers take the user `require_auth` found.** TBD. Four look it up
-    again, and `login_submit` copies `password_ok`.
+71. **Handlers take the user `require_auth` found.** TBD. Four look the
+    session up again; passing it on means their 18 test calls stop going
+    through a session cookie.
 72. **One `parse_secs` and an `Edit::uint`.** TBD. Changes behaviour. Four
     hand-written seconds parsers and four `i64` conversions.
 73. **Join independent awaits.** TBD. The items page and item detail (with a
@@ -365,35 +346,6 @@ marks the ones whose fix does.
 106. **testkit without per-file fsync.** TBD. Changes behaviour.
      `write_media_file` fsyncs every fixture, and `seed-arr` commits each
      insert on its own.
-
-### Docs
-
-115. **CLAUDE.md keeps only the agent traps.** TBD. It restates CONTRIBUTING,
-     TESTING, RELEASING and CODEQL: the verification loop, test tiers, CI
-     workflow lists, release gates, "the version is the tag" twice, and the
-     CodeQL policy.
-116. **TESTING owns the fixtures.** TBD. It defers to CLAUDE.md; the fixture
-     list and both `Jail` rules move there.
-117. **One home for the release gates.** TBD. Six docs restate them, and the
-     release-note mechanics are split between CONTRIBUTING and RELEASING.
-118. **CODEQL.md owns the CodeQL policy.** TBD. It appears four times.
-119. **One explanation of private flags and magnets.** TBD. README, SETTINGS
-     and COMPATIBILITY each give it, and README calls them "settled roadmap
-     questions".
-120. **One home each for the test tiers and the MSRV.** TBD. Each appears
-     four times.
-121. **One write-up of the gluetun key and hooks.** TBD. It is written four
-     times, and each deploy layout README restates the shared needs it links
-     to.
-122. **GOVERNANCE, ALTERNATIVES and OPENSSF ownership.** TBD. GOVERNANCE
-     copies CONTRIBUTING, ALTERNATIVES.md is linked only from the index and
-     restates COMPATIBILITY, and OPENSSF cites the wrong owning docs.
-123. **Cut narrated history from the docs.** TBD. RELEASING, CLAUDE.md,
-     SUPPORT, GOVERNANCE, `docker/README.md`, COMPATIBILITY and README.
-124. **Trim SETTINGS' `[gossip]`.** TBD. Five sentences of reasoning that
-     `GossipConfig`'s doc holds.
-125. **OPENSSF-IMPROVEMENTS without its audit narration.** TBD. "As of this
-     pass" and "verified today" run through it.
 
 ## Later
 

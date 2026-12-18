@@ -24,7 +24,7 @@ use std::fmt::Write as _;
 
 use super::WebState;
 use crate::checks::{
-    ArrOutcome, DirOutcome, QbitOutcome, check_arr, check_qbit, resolve_torrent_credential,
+    ArrOutcome, ClientOutcome, DirOutcome, check_arr, check_client, resolve_torrent_credential,
 };
 
 /// Run one service's check and return the HTML fragment htmx swaps in.
@@ -205,19 +205,21 @@ async fn torrent_client_badge(
     let secret = super::diagnostics::secret_reader(state.serve.open_vault().await);
     let credential = resolve_torrent_credential(&client, &secret);
 
-    let outcome = check_qbit(backend, client.url, client.login, credential).await;
+    let outcome = check_client(backend, client.url, client.login, credential).await;
 
     match outcome {
-        QbitOutcome::NoCredential => Outcome::Bad("No password stored. Save one first.".to_owned()),
-        QbitOutcome::CredentialUnreadable(reason) | QbitOutcome::BadUrl(reason) => {
+        ClientOutcome::NoCredential => {
+            Outcome::Bad("No password stored. Save one first.".to_owned())
+        }
+        ClientOutcome::CredentialUnreadable(reason) | ClientOutcome::BadUrl(reason) => {
             Outcome::Bad(reason)
         }
-        QbitOutcome::Unreachable(reason) => Outcome::Bad(format!("Could not reach it: {reason}")),
-        QbitOutcome::AuthRejected => {
+        ClientOutcome::Unreachable(reason) => Outcome::Bad(format!("Could not reach it: {reason}")),
+        ClientOutcome::AuthRejected => {
             Outcome::Bad("Reached it, but the credential was rejected.".to_owned())
         }
-        QbitOutcome::Failed(reason) => Outcome::Bad(format!("Signed in, but: {reason}")),
-        QbitOutcome::Ready { version, kind, .. } => {
+        ClientOutcome::Failed(reason) => Outcome::Bad(format!("Signed in, but: {reason}")),
+        ClientOutcome::Ready { version, kind, .. } => {
             Outcome::Good(format!("Signed in to {kind} {version}."))
         }
     }

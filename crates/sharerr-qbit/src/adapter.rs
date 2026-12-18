@@ -67,23 +67,22 @@ impl TorrentClient for QbitClient {
         self.lift(QbitClient::version(self).await)
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
-        let torrents = self.lift(self.torrents_info(category).await)?;
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
+        let torrents = self.lift(self.torrents_info(None).await)?;
 
         Ok(torrents
             .into_iter()
             .map(|t| TorrentSummary {
                 is_seeding: t.is_seeding(),
                 is_stopped: t.is_stopped(),
-                tags: t.tag_list().into_iter().map(str::to_owned).collect(),
                 ratio: Some(t.ratio),
                 ratio_limit: t.ratio_limit_reported(),
                 upload_limit_kib: t.upload_limit_kib_reported(),
-                hash: t.hash,
+                // The shared summary's hash is lowercase, as every adapter folds it.
+                hash: t.hash.to_ascii_lowercase(),
                 name: t.name,
                 save_path: t.save_path,
                 content_path: t.content_path,
-                category: t.category,
             })
             .collect())
     }
@@ -124,5 +123,14 @@ impl TorrentClient for QbitClient {
 
     async fn export(&self, hash: &str) -> Result<Option<Vec<u8>>> {
         self.lift(self.export_torrent(hash).await.map(Some))
+    }
+
+    async fn has_category(&self, name: &str) -> Result<Option<bool>> {
+        self.lift(self.categories().await)
+            .map(|categories| Some(categories.contains(name)))
+    }
+
+    async fn create_category(&self, name: &str) -> Result<()> {
+        self.lift(QbitClient::create_category(self, name).await)
     }
 }

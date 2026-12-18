@@ -213,8 +213,12 @@ impl ArrClient {
             })
     }
 
-    /// [`Self::discover`] plus every file carrying a `<tag>-<friend>` tag, with
-    /// who each of those is for.
+    /// Every file belonging to content carrying `tag_label`, plus every file
+    /// carrying a `<tag>-<friend>` tag, with who each of those is for.
+    ///
+    /// An empty answer when the tag exists but nothing carries it; a missing
+    /// tag is [`ArrError::TagNotFound`], because those two states need
+    /// different advice and look identical from the outside.
     ///
     /// A file also reachable through the plain tag is for everyone, so it gets no
     /// audience: the plain tag is the wider grant, and wins. One walk over all the
@@ -271,19 +275,9 @@ impl ArrClient {
         Ok(())
     }
 
-    /// Every file belonging to content carrying `tag_label`.
-    ///
-    /// Returns an empty vec when the tag exists but nothing carries it; a missing
-    /// tag is [`ArrError::TagNotFound`], because those two states need different
-    /// advice and look identical from the outside.
-    pub async fn discover(&self, tag_label: &str) -> Result<Vec<Discovered>> {
-        let tag_id = self.tag_id(tag_label).await?;
-        self.discover_with_tag_id(tag_id).await
-    }
-
-    /// [`Self::discover`] for a caller that already resolved the tag id — the
-    /// health checks do, and re-resolving here cost every probe a duplicate
-    /// `/tag` round trip.
+    /// Every file belonging to content carrying the tag `tag_id`, for a caller
+    /// that already resolved it — the health checks do, and re-resolving here
+    /// cost every probe a duplicate `/tag` round trip.
     pub async fn discover_with_tag_id(&self, tag_id: i64) -> Result<Vec<Discovered>> {
         let walked = self.walk(&[tag_id]).await?;
         Ok(walked.into_iter().map(|(item, _)| item).collect())

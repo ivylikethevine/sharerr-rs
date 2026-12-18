@@ -193,10 +193,11 @@ limit, remove a stale tracker) see
 
 ### `[deluge]`
 
-| TOML key       | Type   | Default                 | Notes                                                                                                           |
-| -------------- | ------ | ----------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `deluge.url`   | url    | `http://localhost:8112` | The web UI's root, not the `/json` endpoint. Deluge 2 only.                                                     |
-| `deluge.label` | string | `sharerr`               | Stands in for both category and tag, through Deluge's Label plugin. Without the plugin, torrents go unlabelled. |
+| TOML key               | Type   | Default                 | Notes                                                                                                                                        |
+| ---------------------- | ------ | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deluge.url`           | url    | `http://localhost:8112` | The web UI's root, not the `/json` endpoint. Deluge 2 only.                                                                                  |
+| `deluge.label`         | string | `sharerr`               | Stands in for both category and tag, through Deluge's Label plugin. Without the plugin, torrents go unlabelled.                              |
+| `deluge.skip_checking` | bool   | `false`                 | Skip Deluge's hash check on add (its `seed_mode`). Leave it off while a path mapping is unproven: on, a wrong mapping seeds mismatched data. |
 
 Vault secret: `deluge.password`, the web UI's password. It has no accounts, so
 there is no username.
@@ -285,16 +286,9 @@ qbit = "/downloads/tv"
 ## `[gossip]`
 
 Endpoint gossip with friends — see `sharerr::gossip`'s module docs for the
-protocol. One key, config-file only: there is no settings-page field for
-it, unlike every other interval in this file (`sync.interval_secs`,
-`gluetun.poll_secs`). Those two clamp to a floor before a form ever renders
-them; this one deliberately has none, since the only reason to set it below
-the default is a test bed of several real sharerr nodes converging in
-seconds rather than the production default's fifteen minutes — see
-`docs/TESTING.md`'s "Tier 3" section. A web field with no floor would be a
-standing invitation to set it to a few seconds in production and hammer
-every friend's instance; `sharerr.toml` or a `SHARERR_GOSSIP__*` override
-still reaches it.
+protocol. One key, set in `sharerr.toml` or a `SHARERR_GOSSIP__*` override
+only: it has no floor and no settings-page field, and `GossipConfig`'s doc
+says why.
 
 | TOML key               | Type | Default | Notes                                                                               |
 | ---------------------- | ---- | ------- | ----------------------------------------------------------------------------------- |
@@ -350,15 +344,11 @@ separate one — see [`docker/deploy/dual-vpn/`](https://github.com/ivylikethevi
 | `gluetun_client.control_url` | url  | unset   |                                                                                                             |
 | `gluetun_client.poll_secs`   | int  | `60`    |                                                                                                             |
 
-Vault secrets: `gluetun.api_key`, `gluetun_client.api_key`. **Not optional.**
-gluetun's control server has required a credential on every route since
-v3.39.1, and sharerr skips the poll rather than send a request that can only
-come back `401`, so a `control_url` with no matching key is inert and looks
-identical to one that is working. `sharerr doctor` names the missing key. How
-to mint the key on gluetun's side, and the three-route role a per-route
-config needs, is in
-[`docker/deploy/README.md`](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/deploy/README.md),
-which wires all of this up for five deployment shapes.
+Vault secrets: `gluetun.api_key`, `gluetun_client.api_key`. **Not optional:**
+without the key a `control_url` is inert and looks identical to one that is
+working; `sharerr doctor` names the missing key. Minting it on gluetun's
+side, and the hooks that make a reconnect reach sharerr in seconds, are in
+[`docker/deploy/README.md`](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/deploy/README.md#gluetun-and-the-key-that-has-two-halves).
 
 ## `[sync]`
 

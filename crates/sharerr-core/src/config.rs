@@ -358,7 +358,7 @@ impl Config {
                 // Same collapse as Transmission: one label plugin slot.
                 category: &self.deluge.label,
                 tag: &self.deluge.label,
-                skip_checking: false,
+                skip_checking: self.deluge.skip_checking,
             },
         }
     }

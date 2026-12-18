@@ -99,6 +99,12 @@
     torrents still seed, just unlabelled.
   </p>
 
+  {% call ui::check_field(locks, "deluge.skip_checking", "skip_checking", deluge_skip_checking, "Skip the hash check when adding a torrent") %}{% endcall %}
+  <p class="hint">
+    Off by default. Turn it on only once your path mappings are confirmed: with
+    it on, a wrong mapping seeds mismatched data instead of Deluge catching it.
+  </p>
+
   <button type="submit">Save</button>
   {% call ui::test_button("deluge", "Test connection") %}{% endcall %}
 </form>

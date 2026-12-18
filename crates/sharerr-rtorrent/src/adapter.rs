@@ -92,7 +92,7 @@ impl TorrentClient for RtorrentClient {
         self.call_str("system.client_version", &[]).await
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
         let rows = self
             .call_multi(
                 "d.multicall2",
@@ -109,7 +109,6 @@ impl TorrentClient for RtorrentClient {
                     Param::Str("d.name="),
                     Param::Str("d.directory="),
                     Param::Str("d.base_path="),
-                    Param::Str("d.custom1="),
                     Param::Str("d.complete="),
                     Param::Str("d.is_active="),
                     Param::Str("d.ratio="),
@@ -119,34 +118,17 @@ impl TorrentClient for RtorrentClient {
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let [
-                hash,
-                name,
-                directory,
-                base_path,
-                custom1,
-                complete,
-                active,
-                ratio,
-            ] = take("d.multicall2", row)?;
-
-            if let Some(wanted) = category
-                && as_str(&custom1) != wanted
-            {
-                continue;
-            }
-            let tag = into_string(custom1);
+            let [hash, name, directory, base_path, complete, active, ratio] =
+                take("d.multicall2", row)?;
 
             out.push(TorrentSummary {
                 hash: as_str(&hash).to_ascii_lowercase(),
                 name: into_string(name),
                 save_path: into_string(directory),
                 content_path: into_string(base_path),
-                category: category.unwrap_or_default().to_owned(),
                 is_seeding: as_bool(&complete) && as_bool(&active),
                 // Stopped and paused downloads are both inactive.
                 is_stopped: !as_bool(&active),
-                tags: sharerr_client::single_tag(tag),
                 // `d.ratio=` reports the up/down ratio scaled by 1000 (rTorrent's
                 // XML-RPC has no float type), e.g. `1850` means a ratio of 1.85.
                 ratio: Some(as_u64(&ratio) as f64 / 1000.0),
@@ -213,14 +195,9 @@ impl TorrentClient for RtorrentClient {
             commands.push(format!("d.custom1.set={}", quote_command_arg(tag)));
         }
 
-        let method = if request.stopped {
-            "load.raw"
-        } else {
-            "load.raw_start"
-        };
         let mut params = vec![Param::Str(""), Param::Base64(request.data)];
         params.extend(commands.iter().map(|c| Param::Str(c.as_str())));
-        self.call(method, &params).await?;
+        self.call("load.raw_start", &params).await?;
 
         // Using `request.info_hash` rather than asking rTorrent which
         // torrent it loaded last avoids a race: `load.raw_start` loads
@@ -236,7 +213,6 @@ impl TorrentClient for RtorrentClient {
         if let Some(kib) = limits.upload_limit_kib {
             let hash = hash.to_ascii_lowercase();
             self.throttle(&hash, kib).await?;
-            tracing::info!(hash, kib, "applied the configured upload cap");
         }
         if limits.ratio_limit.is_some() {
             // No native per-torrent ratio limit: see the module docs.
@@ -406,7 +382,7 @@ mod tests {
     /// The shape `d.multicall2` actually returns: an outer array of one inner
     /// array per torrent. The last three cells — complete, is_active, ratio —
     /// come back as rTorrent's own i8, not a <boolean> or <double> tag.
-    fn multicall_body(rows: &[[&str; 8]]) -> String {
+    fn multicall_body(rows: &[[&str; 7]]) -> String {
         let mut inner = String::new();
         for row in rows {
             inner.push_str("<value><array><data>");
@@ -443,11 +419,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        client(&server).list(None).await.unwrap();
+        client(&server).list().await.unwrap();
     }
 
     #[tokio::test]
-    async fn listing_maps_hash_paths_category_and_seeding_state() {
+    async fn listing_maps_hash_paths_and_seeding_state() {
         let server = MockServer::start().await;
         respond_all(
             &server,
@@ -457,36 +433,17 @@ mod tests {
                     "a",
                     "/downloads",
                     "/downloads/a",
-                    "sharerr",
                     "1",
                     "1",
                     "1850",
                 ],
-                [
-                    "123456",
-                    "b",
-                    "/downloads",
-                    "/downloads/b",
-                    "other",
-                    "0",
-                    "1",
-                    "0",
-                ],
-                [
-                    "fedcba",
-                    "c",
-                    "/downloads",
-                    "/downloads/c",
-                    "other",
-                    "1",
-                    "0",
-                    "0",
-                ],
+                ["123456", "b", "/downloads", "/downloads/b", "0", "1", "0"],
+                ["fedcba", "c", "/downloads", "/downloads/c", "1", "0", "0"],
             ])),
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 3);
         assert!(
             all[2].is_stopped && !all[0].is_stopped,
@@ -502,23 +459,6 @@ mod tests {
         assert_eq!(all[1].ratio, Some(0.0));
         // rTorrent has no per-torrent ratio-limit RPC at all.
         assert_eq!(all[0].ratio_limit, None);
-    }
-
-    #[tokio::test]
-    async fn a_category_filter_matches_against_custom1() {
-        let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_body(&[
-                ["aa", "a", "/d", "/d/a", "sharerr", "1", "1", "0"],
-                ["bb", "b", "/d", "/d/b", "something-else", "1", "1", "0"],
-            ])),
-        )
-        .await;
-
-        let filtered = client(&server).list(Some("sharerr")).await.unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].hash, "aa");
     }
 
     /// The constraint the whole project is built around: withdrawing a share
@@ -601,24 +541,6 @@ mod tests {
         let requests = server.received_requests().await.unwrap();
         let body = sharerr_testkit::mock::body_text(requests.last().unwrap());
         assert!(body.contains("d.custom1.set=&quot;shared&quot;"), "{body}");
-    }
-
-    #[tokio::test]
-    async fn a_stopped_add_uses_load_raw_without_start() {
-        let server = MockServer::start().await;
-        respond_all(&server, scalar_ok()).await;
-
-        let data = b"x";
-        let request = AddRequest::new(data, "abc123", "x.torrent", "/downloads").stopped(true);
-        client(&server).add(&request).await.unwrap();
-
-        let requests = server.received_requests().await.unwrap();
-        let body = sharerr_testkit::mock::body_text(requests.last().unwrap());
-        assert!(body.contains("<methodName>load.raw</methodName>"), "{body}");
-        assert!(
-            !body.contains("<methodName>load.raw_start</methodName>"),
-            "{body}"
-        );
     }
 
     /// On rTorrent the replacing and adding forms are the same call, because
@@ -795,7 +717,7 @@ mod tests {
         )
         .await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(
             err.to_string().contains("expected an array of arrays"),
             "{err}"
@@ -814,7 +736,7 @@ mod tests {
         )
         .await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(err.to_string().contains("expected a row array"), "{err}");
     }
 

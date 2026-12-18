@@ -102,10 +102,10 @@ async fn qbit_answering(server: &MockServer, route: &str, response: ResponseTemp
         .await;
 }
 
-/// [`check_qbit`] with the credential `vault` holds for `config`'s backend.
+/// [`check_client`] with the credential `vault` holds for `config`'s backend.
 async fn qbit_check(config: &Config, vault: &Vault, fix: bool) -> Report {
     let mut report = Report::default();
-    check_qbit(config, stored_credential(config, vault), fix, &mut report).await;
+    check_client(config, stored_credential(config, vault), fix, &mut report).await;
     report
 }
 
@@ -1423,7 +1423,7 @@ fn a_library_with_an_unclassifiable_file_warns_about_the_skip() {
 #[tokio::test]
 async fn check_qbit_without_a_resolved_credential_records_a_skip() {
     let mut report = Report::default();
-    check_qbit(&Config::default(), None, false, &mut report).await;
+    check_client(&Config::default(), None, false, &mut report).await;
     assert_eq!(report.failures, 1);
 }
 

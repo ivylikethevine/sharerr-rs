@@ -465,7 +465,7 @@ fn test_seeder(
     torrent_dir: PathBuf,
 ) -> Seeder {
     Seeder {
-        qbit,
+        client: qbit,
         category: "sharerr".to_owned(),
         tag: "sharerr".to_owned(),
         skip_checking: false,
@@ -583,7 +583,7 @@ impl Harness {
         )
         .unwrap();
         let seeder = test_seeder(
-            Arc::clone(&self.syncer.seeder.qbit),
+            Arc::clone(&self.syncer.seeder.client),
             seeding,
             self.torrents.path().to_path_buf(),
         );

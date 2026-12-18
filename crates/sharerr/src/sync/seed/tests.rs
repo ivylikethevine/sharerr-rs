@@ -5,10 +5,10 @@ use crate::test_support::StubClient;
 use sharerr_client::ClientError;
 use url::Url;
 
-fn seeder(qbit: Arc<dyn TorrentClient>, torrent_dir: PathBuf) -> Seeder {
+fn seeder(client: Arc<dyn TorrentClient>, torrent_dir: PathBuf) -> Seeder {
     crate::test_support::trace();
     Seeder {
-        qbit,
+        client,
         category: "sharerr".to_owned(),
         tag: "sharerr".to_owned(),
         skip_checking: true,
@@ -647,8 +647,6 @@ fn summary(hash: &str, save_path: &str, content_path: &str) -> TorrentSummary {
         name: "whatever".to_owned(),
         save_path: save_path.to_owned(),
         content_path: content_path.to_owned(),
-        category: String::new(),
-        tags: Vec::new(),
         is_seeding: true,
         is_stopped: false,
         ratio: None,

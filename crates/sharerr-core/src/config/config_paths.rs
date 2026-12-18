@@ -23,6 +23,7 @@ crate::config_paths! {
     RTORRENT_LABEL = "rtorrent.label";
     DELUGE_URL = "deluge.url";
     DELUGE_LABEL = "deluge.label";
+    DELUGE_SKIP_CHECKING = "deluge.skip_checking";
 
     TRACKER_ADVERTISED_HOST = "tracker.advertised_host";
     TRACKER_ADVERTISED_URL = "tracker.advertised_url";

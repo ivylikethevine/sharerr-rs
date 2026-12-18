@@ -46,106 +46,19 @@ wrong conclusion.
 
 ### Testing tiers
 
-Tier 1 is hermetic `cargo test`; tier 2 is `./scripts/run_docker_tests.sh`
-(and `run_docker_tests_two_instance.sh`) behind the `e2e` feature and
-`#[ignore]`, compiled by `ci.yml` but never run there; tier 3 is
-`./scripts/run_docker_tests_mesh.sh`, the gossip/lighthouse mesh test bed,
-same feature and gate. `integration.yml` runs tiers 2 and 3 weekly,
-advisory. Never add `--include-ignored` to `ci.yml`. The tiers, stacks and
-fixtures are in [`docs/TESTING.md`](docs/TESTING.md). What is not derivable
-from there:
-
-**`gossip.exchange_secs`, `lighthouse.interval_secs`, and
-`lighthouse.quiet_secs` are config keys, not constants, specifically so tier
-3 does not have to wait out the production defaults (`docs/SETTINGS.md`)
-to see a mesh converge.** They deliberately have no settings-page field and
-no `config_paths` entry, unlike every other interval in `Config` — the keys
-have no floor, on purpose (see `GossipConfig`'s own doc in
-`crates/sharerr-core/src/config.rs`), so a web field for them would be a standing invitation to
-set it to a few seconds in production and hammer every friend's instance.
-`sharerr.toml` or a `SHARERR_GOSSIP__*` / `SHARERR_LIGHTHOUSE__*` override
-still reaches them, same as any other config key.
-
-Fixtures worth knowing by name: `state::fixtures::{unconfigured, unloadable}`
-(a fresh container, with or without a loadable `sharerr.toml`; keep the
-returned `TempDir` alive), `store_unopenable` and `store_closed` (a database
-that never opens, or one that opened and then stops answering every query;
-`close_store(&state)` injects the second after a test has seeded rows, and
-a syncer's own handle is closed through `Syncer::store().close()`),
-`Store::fail_after(n)` and `busy_after(n)` for a store that answers n more
-queries (or grants n more password hashes) and then fails every later one
-(sharerr-store's `fault-injection` feature, on only through sharerr's
-dev-dependency; every clone of a `Store` shares the fault),
-`with_open_vault(config, seed, body)` for a state whose vault really opens
-(in a `Jail` with a master key, seeded by `seed`),
-`web::web_state(serve)` for a `WebState` around one of those,
-`test_support::StubClient`'s `fail_remove` / `fail_set_limits` /
-`fail_add_trackers` for a torrent client that refuses one call, and
-`sharerr_testkit::mock::{base_url, mount_json, mount_ok, mount_text,
-multipart_field, QBIT_API_KEY, ARR_API_KEY}` for wiremock-backed service
-clients.
-
-**One fixture opens a real vault: `fixtures::with_open_vault`.**
-`fixtures::unconfigured()` has no master key, so
-`ServeState::open_vault`/`tracker_token`/`gossip_identity` resolve to
-"unavailable" there. Prefer testing store-backed logic directly (pass `Store`
-and the resolved secret as plain parameters, the way
-`tracker::authenticate_token` does). When a test genuinely needs the vault
-open, use `with_open_vault`, which runs inside `figment::Jail::expect_with`
-with `jail.set_env("SHARERR_MASTER_KEY", ..)`. `Jail` scopes the variable and
-serialises against every other Jail test in the binary; a bare
-`std::env::set_var` does neither and races the parallel runner.
-
-**A test that needs the master key _absent_ is just as exposed.**
-`master_key_from_env` reads the real process environment, and this binary's
-Jail tests mutate it. `Jail` only serialises against other Jail closures, so
-a bare `#[tokio::test]` asserting a rejection that depends on the vault
-failing to open can flip to success when a Jail test is live on another
-thread. It passes indefinitely until enough Jail tests exist to widen the
-window, then reproduces deterministically, so a green suite is not evidence
-the race is absent. Wrap this class in `Jail` too, with `jail.clear_env()`
-and nothing else; see `secrets.rs`'s
-`opening_a_vault_without_a_master_key_fails_with_no_side_effects` or
-`web/settings/tests.rs`'s
-`save_arr_rejects_when_the_vault_will_not_open_rather_than_write_a_partial_config`.
+The tiers, stacks, fixtures and both `Jail` rules are in
+[`docs/TESTING.md`](docs/TESTING.md). Never add `--include-ignored` to
+`ci.yml`: tiers 2 and 3 run weekly in `integration.yml`, advisory. Read the
+`Jail` rules there before writing a test that touches the vault or a
+`SHARERR_*` variable; a race they prevent stays green until it is not.
 
 ### CodeQL
 
-`./scripts/run_codeql.sh` runs the same analysis `codeql.yml` runs in CI,
-entirely locally (one-time CLI download; the script's header says where
-from). Not part of `scripts/check.sh`, since it is slow; run it before
-pushing anything touching crypto, secret handling, or a workflow file.
-
-**A local run needs the toolchain's `rust-src` component, and the script now
-refuses without it.** The extractor expands macros through an embedded
-rust-analyzer that reads `core`'s sources out of `rust-src`; nothing installs
-it by default. Without it every `format!`, `assert!`, `println!` and `panic!`
-fails to expand and the report says "clean" whether the tree is or not - one
-run here failed 4274 expansions across 91 of 106 files and found two things.
-That is why the preflight exists; `SKIP_RUST_SRC_CHECK=1` bypasses it, and a
-clean result then means nothing. Note also that even a healthy run resolves
-very few of the query's logging sinks under `build-mode: none` - `tracing::`
-macros are not modelled as sinks at all (only `log::`, `println!` and
-`panic!` are), so a local zero is not evidence the Security tab is empty.
-
-**A PR's CodeQL check only shows alerts on lines the diff touched.** A full
-local run scans the whole tree and surfaces findings no PR ever showed; a
-first full run here found 52, chiefly in two auth-adjacent test suites. Most
-were test literals or redaction-proving `Debug` prints that CodeQL's Rust
-queries (new since 2.23.3) read as a secret reaching a sink. Before assuming
-a `Cleartext logging` or `Hard-coded cryptographic value` finding is new
-behaviour, check whether the flagged line is years-old code a diff simply
-never included.
-
-**There is no in-source suppression.** A `// codeql[...]` or `// lgtm[...]`
-comment does nothing. A finding is either fixed so the flagged value no
-longer exists (`sharerr_testkit::mock::rpc_credentials` replaced hard-coded
-Basic Auth literals across two test suites) or dismissed in the Security tab
-with a reason recorded somewhere durable;
-[`docs/CODEQL.md`](docs/CODEQL.md) is that record, and its
-[`rust/path-injection` entry](docs/CODEQL.md#path-injection-on-the-config-path)
-is the model. A dismissal is fingerprint-bound to the flagged line: moving a
-literal to a new file resets it and the finding reappears as new.
+How a finding is fixed or dismissed, and what a local
+`./scripts/run_codeql.sh` run can and cannot tell you, is in
+[`docs/CODEQL.md`](docs/CODEQL.md#how-a-finding-is-handled). The trap: a
+local run without the toolchain's `rust-src` component reads clean whatever
+the tree holds, and the script refuses to run without it.
 
 ## Hard constraints
 
@@ -160,7 +73,7 @@ the workspace lint. See
 
 **The MSRV must hold, and a local toolchain will not tell you.** Build the
 image (`docker build -f docker/Dockerfile .`) before claiming it does; the
-version, CI's `msrv` job, and the two breaches that shipped are in
+version and CI's `msrv` job are in
 [`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md#msrv).
 
 **Secrets never go in `sharerr.toml`.** They live in the encrypted vault,
@@ -168,8 +81,8 @@ keyed by the constants in `sharerr_core::config::secret_keys`. Adding a
 secret means adding it to `secret_keys::ALL` (or `commands/vault.rs` silently
 rejects it) _and_ wiring the constant into the relevant handler in
 `web/settings/mod.rs`, which does not consult `ALL`: each save handler passes its
-own secret key to `write_config_and_secret` (Transmission and rTorrent share
-`save_rpc_client`). The one documented exception is the `[[peers]]`
+own secret key to `write_config_and_secret` or `write_config_and_secrets`
+(Transmission, rTorrent and Deluge share `save_rpc_client`). The one documented exception is the `[[peers]]`
 bootstrap block, drained into the vault by `commands/serve::import_peers` on
 the next start; see
 [`docs/SETTINGS.md`](docs/SETTINGS.md#restoring-friends-after-a-full-data-directory-loss).
@@ -271,7 +184,7 @@ count as unanalysed. `docker.yml` is push-triggered too: it publishes the
 advisory job would have been red. None of the chained workflows blocks a
 merge; `ci.yml` is the gate. Every `workflow_run` trigger here carries an
 inline `# zizmor: ignore[dangerous-triggers]`, with the shared justification
-living in `pages.yml`'s header — the original of this pattern — rather than
+living in `pages.yml`'s header rather than
 repeated per file, and `lint_workflows.sh` (rule 4) fails a `workflow_run`
 job that does not check the triggering run's conclusion.
 
@@ -311,24 +224,15 @@ won't-fix pile makes every comparison noise.
 
 ### Publishing and images
 
-The tag scheme, the two images, and the release gates are in
+The tag scheme, the two images, the release chain and its gates are in
 [`docs/RELEASING.md`](docs/RELEASING.md). What matters when editing the
-workflows: `docker.yml` builds both images — its `docker` and `lighthouse`
-jobs are thin callers of `docker-image.yml`, passing
-`target: runtime-sharerr` / `runtime-lighthouse` into the one
-`docker/Dockerfile`, so there is one MSRV pin. That used to be two pins that
-had to move together; merging the file is what removed the trap, not a
-comment. `docker-image.yml` only builds, attests (provenance plus an SPDX
-SBOM per architecture) and smoke-tests (`docker/smoke_test.sh`: `--version`
-and the image's own `HEALTHCHECK`); `docker.yml`'s own `publish` job is the
-one `environment: release` job that promotes both images together, by
-digest. That environment has no required reviewer, on purpose: releases run
-unattended, and what stands in for a reviewer is `docker.yml`'s `gate` job
-(tag shape, a tag signed by a key in `main`'s `.github/allowed_signers`, the
-commit on `main`, a green `ci.yml` push run) and its `scan` job (trivy,
-fixable HIGH/CRITICAL, `docker/.trivyignore` the only escape hatch). See
-`docs/RELEASING.md` for the chain and for why that used to be two workflow
-files.
+workflows: `docker.yml`'s `docker` and `lighthouse` jobs are thin callers of
+`docker-image.yml`, passing `target: runtime-sharerr` / `runtime-lighthouse`
+into the one `docker/Dockerfile`, so there is one MSRV pin.
+`docker-image.yml` only builds, attests and smoke-tests
+(`docker/smoke_test.sh`); `docker.yml`'s `publish` job is the one
+`environment: release` job, and the environment has no required reviewer:
+the `gate` and `scan` jobs stand in for one.
 
 **A job added between the builds and `publish` must be in `publish`'s
 `needs:`**, or a failure there no longer holds the release back.
@@ -336,7 +240,7 @@ files.
 either binary refuse to start (or answer its health route) without one fails
 every build, PRs included.
 
-**The version is the tag.** `[workspace.package].version` is a fixed
+**Where the tag's version is read.** `[workspace.package].version` is a fixed
 `0.0.0-dev` placeholder. Three places carry the real one:
 `crates/sharerr/build.rs` and its twin in `crates/sharerr-lighthouse`
 (read `SHARERR_VERSION`, fall back to the placeholder), `docker/Dockerfile`'s
@@ -424,12 +328,11 @@ Dockerfile's `FROM rust:<x>` disagree; `ci.yml`'s `msrv` job reads its
 toolchain from `Cargo.toml`, so it has no copy to drift.
 
 **Local actions are `uses: ./.github/...`, never zizmor's `$/...`
-self-repository syntax.** The tree was rewritten to `$/` once and reverted:
-OpenSSF Scorecard's Pinned-Dependencies check only treats a `./` prefix as a
-local action, so every `$/` line became a "third-party GitHubAction not
-pinned by hash" code-scanning alert (37 of them) and capped that check at
-6/10. `.github/zizmor.yml` disables the `self-repository` audit for this
-reason; don't re-apply `zizmor --fix` for it.
+self-repository syntax.** OpenSSF Scorecard's Pinned-Dependencies check only
+treats a `./` prefix as a local action, so each `$/` line becomes a
+"third-party GitHubAction not pinned by hash" code-scanning alert and lowers
+that check's score. `.github/zizmor.yml` disables the `self-repository`
+audit for this reason; don't re-apply `zizmor --fix` for it.
 
 ### Generated artifacts on main
 

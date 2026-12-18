@@ -43,8 +43,8 @@ pub struct TorrentClientConfig<'a> {
     pub category: &'a str,
     /// qBittorrent's tag; for Transmission this repeats the label.
     pub tag: &'a str,
-    /// Whether to skip hash-checking on add. Always `false` for Transmission,
-    /// which has no such switch.
+    /// Whether to skip hash-checking on add. Always `false` for Transmission and
+    /// rTorrent, which have no such switch.
     pub skip_checking: bool,
 }
 
@@ -208,6 +208,12 @@ pub struct DelugeConfig {
     /// stands in for qBittorrent's category *and* its tag, same as
     /// [`TransmissionConfig::label`].
     pub label: String,
+    /// Skip Deluge's hash check when adding a torrent (its `seed_mode`).
+    ///
+    /// Default `false`, unlike [`QbitConfig::skip_checking`]: an existing
+    /// Deluge setup is the one most likely to have path mappings still being
+    /// worked out, and a wrong one seeds mismatched data while this is on.
+    pub skip_checking: bool,
 }
 
 impl Default for DelugeConfig {
@@ -217,6 +223,7 @@ impl Default for DelugeConfig {
         Self {
             url: literal_url("http://localhost:8112"),
             label: "sharerr".to_owned(),
+            skip_checking: false,
         }
     }
 }

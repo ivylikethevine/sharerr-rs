@@ -10,8 +10,6 @@ fn summary(hash: &str, seeding: bool) -> sharerr_client::TorrentSummary {
         name: "whatever".to_owned(),
         save_path: "/downloads".to_owned(),
         content_path: "/downloads/whatever".to_owned(),
-        category: String::new(),
-        tags: Vec::new(),
         is_seeding: seeding,
         is_stopped: !seeding,
         ratio: None,

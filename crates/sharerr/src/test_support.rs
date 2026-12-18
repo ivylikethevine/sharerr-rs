@@ -160,7 +160,7 @@ impl TorrentClient for StubClient {
     async fn version(&self) -> sharerr_client::Result<String> {
         Ok("stub".to_owned())
     }
-    async fn list(&self, _category: Option<&str>) -> sharerr_client::Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> sharerr_client::Result<Vec<TorrentSummary>> {
         Ok(Vec::new())
     }
     async fn files(&self, hash: &str) -> sharerr_client::Result<Vec<TorrentFileEntry>> {

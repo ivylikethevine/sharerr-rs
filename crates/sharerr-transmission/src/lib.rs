@@ -198,8 +198,6 @@ struct ListedTorrent {
     hash_string: String,
     name: String,
     download_dir: String,
-    #[serde(default)]
-    labels: Vec<String>,
     status: i64,
     #[serde(default)]
     upload_ratio: f64,
@@ -221,7 +219,7 @@ struct ListedTorrent {
 }
 
 impl ListedTorrent {
-    fn into_summary(self, category: Option<&str>) -> TorrentSummary {
+    fn into_summary(self) -> TorrentSummary {
         TorrentSummary {
             content_path: sharerr_client::content_path(&self.download_dir, &self.name),
             // Lowercased because sharerr joins on this against its own store,
@@ -229,7 +227,6 @@ impl ListedTorrent {
             hash: self.hash_string.to_ascii_lowercase(),
             name: self.name,
             save_path: self.download_dir,
-            category: category.unwrap_or_default().to_owned(),
             is_seeding: is_seeding_status(self.status),
             // 0 is `TR_STATUS_STOPPED`.
             is_stopped: self.status == 0,
@@ -238,7 +235,6 @@ impl ListedTorrent {
             // follow the global default or have none.
             ratio_limit: (self.seed_ratio_mode == 1).then_some(self.seed_ratio_limit),
             upload_limit_kib: self.upload_limited.then_some(self.upload_limit),
-            tags: self.labels,
         }
     }
 }
@@ -309,29 +305,22 @@ impl TorrentClient for TransmissionClient {
             .to_owned())
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
         let arguments = self
             .rpc(
                 "torrent-get",
                 json!({
-                    "fields": ["hashString", "name", "downloadDir", "labels", "status",
+                    "fields": ["hashString", "name", "downloadDir", "status",
                                "uploadRatio", "seedRatioLimit", "seedRatioMode",
                                "uploadLimited", "uploadLimit"]
                 }),
             )
             .await?;
         let listed: Torrents<ListedTorrent> = decode("torrent-get", arguments)?;
-
-        // Transmission has no categories, so sharerr's category is simply one
-        // of the labels. Filtering here rather than server-side is why the
-        // trait warns callers not to assume the filter was applied remotely.
         Ok(listed
             .torrents
             .into_iter()
-            .filter(|torrent| {
-                category.is_none_or(|wanted| torrent.labels.iter().any(|l| l == wanted))
-            })
-            .map(|torrent| torrent.into_summary(category))
+            .map(ListedTorrent::into_summary)
             .collect())
     }
 
@@ -366,7 +355,7 @@ impl TorrentClient for TransmissionClient {
         let arguments = json!({
             "metainfo": metainfo,
             "download-dir": request.save_path,
-            "paused": request.stopped,
+            "paused": false,
             "labels": labels,
         });
 
@@ -422,9 +411,7 @@ impl TorrentClient for TransmissionClient {
             // 1 = this torrent's own limit, overriding the session default.
             arguments["seedRatioMode"] = json!(1);
         }
-        self.rpc("torrent-set", arguments).await?;
-        tracing::info!(hash, ?limits, "applied the configured seeding limits");
-        Ok(())
+        self.rpc("torrent-set", arguments).await.map(drop)
     }
 
     async fn set_trackers(&self, hash: &str, urls: &[Url]) -> Result<()> {
@@ -631,7 +618,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_maps_status_and_labels() {
+    async fn listing_maps_status() {
         let server = MockServer::start().await;
         mount_handshake_then(
             &server,
@@ -644,7 +631,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 2);
         // Lowercased, because sharerr joins on this against its own store.
         assert_eq!(all[0].hash, "abcdef");
@@ -676,7 +663,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 4);
         assert_eq!(all[3].ratio, Some(0.5), "a ratio under 1 is not a sentinel");
         assert!(
@@ -696,27 +683,6 @@ mod tests {
             all[2].ratio_limit, None,
             "mode 0 follows the global default"
         );
-    }
-
-    /// Transmission cannot filter by category server-side, so this crate does it —
-    /// and the caller must still get the right answer.
-    #[tokio::test]
-    async fn a_category_filter_is_applied_even_though_transmission_has_no_categories() {
-        let server = MockServer::start().await;
-        mount_handshake_then(
-            &server,
-            ok_body(json!({ "torrents": [
-                { "hashString": "aa", "name": "a", "downloadDir": "/d",
-                  "labels": ["sharerr"], "status": 6 },
-                { "hashString": "bb", "name": "b", "downloadDir": "/d",
-                  "labels": ["something-else"], "status": 6 }
-            ]})),
-        )
-        .await;
-
-        let filtered = client(&server).list(Some("sharerr")).await.unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].hash, "aa");
     }
 
     /// Replacing trackers goes through `torrent-set`'s `trackerList`: one URL per
@@ -899,7 +865,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all[0].upload_limit_kib, Some(512));
         assert_eq!(
             all[1].upload_limit_kib, None,
@@ -941,9 +907,9 @@ mod tests {
         // This test only checks URL-join behavior; no request is ever sent.
         let (user, pw) = sharerr_testkit::mock::rpc_credentials();
         let client = TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap();
-        assert_eq!(
-            client.connection.endpoint().as_str(),
-            "http://box.lan/transmission-proxy/transmission/rpc"
+        assert!(
+            format!("{client:?}").contains("http://box.lan/transmission-proxy/transmission/rpc"),
+            "{client:?}"
         );
     }
 
@@ -995,7 +961,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake_then(&server, ok_body(json!({ "torrents": "not a list" }))).await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(matches!(err, ClientError::Malformed { .. }), "{err:?}");
         assert!(err.to_string().contains("torrent-get"), "{err}");
     }

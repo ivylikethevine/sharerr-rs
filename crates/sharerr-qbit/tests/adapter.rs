@@ -47,7 +47,7 @@ async fn list_maps_torrents_info_into_torrent_summaries() {
         "/api/v2/torrents/info",
         json!([
             {
-                "hash": "aabbccddeeff00112233445566778899aabbccdd",
+                "hash": "AABBCCDDEEFF00112233445566778899aabbccdd",
                 "name": "Lanternwick.Hollow.S02E01.1080p.WEB-DL.x264-FAKEGRP",
                 "save_path": "/downloads/tv/Lanternwick Hollow/Season 02",
                 "content_path": "/downloads/tv/Lanternwick Hollow/Season 02/lanternwick.s02e01.mkv",
@@ -60,12 +60,11 @@ async fn list_maps_torrents_info_into_torrent_summaries() {
     )
     .await;
 
-    let summaries = TorrentClient::list(&client(&server), None).await.unwrap();
+    let summaries = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(summaries.len(), 1);
     let s = &summaries[0];
+    // Lowercased, as every adapter reports the hash.
     assert_eq!(s.hash, "aabbccddeeff00112233445566778899aabbccdd");
-    assert_eq!(s.category, "sharerr");
-    assert_eq!(s.tags, vec!["sharerr", "cross-seed"]);
     assert!(s.is_seeding);
     assert_eq!(
         s.content_path,
@@ -150,9 +149,7 @@ async fn an_undecodable_answer_translates_to_malformed() {
         .mount(&server)
         .await;
 
-    let err = TorrentClient::list(&client(&server), None)
-        .await
-        .unwrap_err();
+    let err = TorrentClient::list(&client(&server)).await.unwrap_err();
     assert!(
         matches!(
             err,
@@ -234,7 +231,7 @@ async fn version_is_trimmed_and_passed_through() {
 }
 
 #[tokio::test]
-async fn list_maps_hash_tags_paths_and_seeding_state() {
+async fn list_maps_hash_paths_and_seeding_state() {
     let server = MockServer::start().await;
     mount_json(
         &server,
@@ -253,13 +250,11 @@ async fn list_maps_hash_tags_paths_and_seeding_state() {
     )
     .await;
 
-    let list = TorrentClient::list(&client(&server), None).await.unwrap();
+    let list = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].hash, "abc123");
     assert_eq!(list[0].save_path, "/downloads");
     assert_eq!(list[0].content_path, "/downloads/one");
-    assert_eq!(list[0].category, "sharerr");
-    assert_eq!(list[0].tags, vec!["a".to_owned(), "b".to_owned()]);
     assert!(list[0].is_seeding, "state=uploading is seeding");
 }
 
@@ -282,7 +277,7 @@ async fn list_maps_ratio_and_resolves_qbittorrents_sentinels() {
     )
     .await;
 
-    let list = TorrentClient::list(&client(&server), None).await.unwrap();
+    let list = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(list.len(), 4);
     assert_eq!(
         list[3].upload_limit_kib, None,

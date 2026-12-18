@@ -158,16 +158,14 @@ indexer work is currently planned.
 
 ### The feed's magnet link
 
-Off by default (`[feed] magnet_links`), resolving what used to be an open
-roadmap question. Every torrent sharerr builds is private, so a magnet built
-from one can never complete: nothing in the swarm will answer a
-`ut_metadata` request. Worse, a client that supports both a magnet and a
-`.torrent` enclosure often _prefers_ the magnet — the two-instance
-end-to-end test hit exactly this the hard way, when Radarr's direct Torznab
-client picked the magnet over the working `.torrent` and stalled forever
-(see [`docker/README.md`](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/README.md)'s
-two-instance section for the Prowlarr `preferMagnetUrl` pin that works
-around it, since Radarr/Sonarr's own direct client has no equivalent knob).
+Off by default (`[feed] magnet_links`). Every torrent sharerr builds is
+private by default, so a magnet built from one can never complete: nothing in
+the swarm will answer a `ut_metadata` request. A client that supports both a
+magnet and a `.torrent` enclosure often _prefers_ the magnet: Radarr's direct
+Torznab client picks it over the working `.torrent` and stalls
+([`docker/README.md`](https://github.com/ivylikethevine/sharerr-rs/blob/main/docker/README.md)'s
+two-instance section has the Prowlarr `preferMagnetUrl` pin that works
+around it; Radarr and Sonarr's own direct client has no equivalent).
 
 Turning `feed.magnet_links` on only ever emits a magnet for an item that is
 _also_ not private (`[seeding] private = false` — `private` is on by
