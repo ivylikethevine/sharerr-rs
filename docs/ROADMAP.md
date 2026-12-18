@@ -42,13 +42,11 @@ Verified:
   `scripts/check.sh` passed every group but `doc`, `test` and `coverage`,
   which failed on a stale `Seeder::qbit` link and on three `tests/cli.rs`
   tests that used `openapi` as a command that loads the config. With both
-  fixed, `scripts/check.sh doc test coverage` passes, line coverage 97.13%
-  (16CPU/60GB).
+  fixed, `scripts/check.sh doc test coverage` passes, line coverage 97.13%,
+  and `scripts/check.sh msrv` passes on the 1.98 toolchain (16CPU/60GB).
 
 Not done or not run:
 
-- `msrv` on the simplifications: the check skipped it, with no 1.98 toolchain
-  installed.
 - The full `scripts/check.sh` (msrv, coverage) on items 12 and 27 to 31.
 - The pinned OpenTofu 1.13.11, locally or in `ci.yml`'s terraform step.
 - The theme toggle's phone-width fix has not been seen in a narrow preview.
