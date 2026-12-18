@@ -35,15 +35,20 @@ Verified:
   clippy clean on the workspace; every crate's tests pass but `sharerr`'s,
   where 1,096 pass and the 13 that fail are `Jail` tests whose temp dirs land
   on the agent sandbox's read-only `/tmp` (16CPU/60GB).
+- The simplifications since that commit (13 to 15, 41 to 44, 46 to 48, 50,
+  51, 57, 62 to 64, 66, half of 71, and docs 115 to 125; commit
+  `75fb666198431c5380aadb072c72d628c8db70f5` plus the fixes below, in
+  `crates/sharerr/src/sync/mod.rs` and `crates/sharerr/tests/cli.rs`): a full
+  `scripts/check.sh` passed every group but `doc`, `test` and `coverage`,
+  which failed on a stale `Seeder::qbit` link and on three `tests/cli.rs`
+  tests that used `openapi` as a command that loads the config. With both
+  fixed, `scripts/check.sh doc test coverage` passes, line coverage 97.13%
+  (16CPU/60GB).
 
 Not done or not run:
 
-- The simplifications since that commit (13 to 15, 41 to 44, 46 to 48, 50,
-  51, 57, 62 to 64, 66, half of 71, and docs 115 to 125): clippy is clean
-  on the workspace and every crate's tests but `sharerr`'s pass; `sharerr`'s
-  own suite has not run on them, and the markdown checks have not run on the
-  docs.
-
+- `msrv` on the simplifications: the check skipped it, with no 1.98 toolchain
+  installed.
 - The full `scripts/check.sh` (msrv, coverage) on items 12 and 27 to 31.
 - The pinned OpenTofu 1.13.11, locally or in `ci.yml`'s terraform step.
 - The theme toggle's phone-width fix has not been seen in a narrow preview.
