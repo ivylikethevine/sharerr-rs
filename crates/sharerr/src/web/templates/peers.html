@@ -2,6 +2,13 @@
 {% import "macros.html" as ui %}
 {% block title %}Friends — sharerr{% endblock %}
 
+{#- The scope choices, `current` selected; "" selects none. -#}
+{%- macro scope_choices(current) %}
+{%- for option in scope_options %}
+<option value="{{ option.value }}"{% if current == option.value %} selected{% endif %}>{{ option.label }}</option>
+{%- endfor %}
+{%- endmacro %}
+
 {% block content %}
 <h1>Friends</h1>
 <div class="doclinks">
@@ -46,9 +53,7 @@
   </p>
   <p>
     <code>{{ new.key }}</code>
-    <button type="button" class="link micro" data-copy-text="{{ new.key }}"
-            aria-label="Copy the key">copy</button>
-    <span class="hint" data-copy-note></span>
+    {% call ui::copy_button(new.key, "Copy the key", true) %}{% endcall %}
   </p>
   <p class="hint">
     In their Prowlarr: add a <em>Generic Torznab</em> indexer with this URL and
@@ -64,16 +69,12 @@
     <dt>Feed URL</dt>
     <dd>
       <code>{{ feed_url }}</code>
-      <button type="button" class="link micro" data-copy-text="{{ feed_url }}"
-              aria-label="Copy the feed URL">copy</button>
-      <span class="hint" data-copy-note></span>
+      {% call ui::copy_button(feed_url, "Copy the feed URL", true) %}{% endcall %}
     </dd>
     <dt>Invite</dt>
     <dd>
       <code class="invite">{{ new.invite }}</code>
-      <button type="button" class="link micro" data-copy-text="{{ new.invite }}"
-              aria-label="Copy the invite">copy</button>
-      <span class="hint" data-copy-note></span>
+      {% call ui::copy_button(new.invite, "Copy the invite", true) %}{% endcall %}
       <p class="hint">
         If they run sharerr too, send them this one string instead: it carries
         the key, your address and your identity. Pasted on their Friends page it
@@ -93,11 +94,7 @@
   <p class="hint">Just for you — it is how you will recognise them in this list.</p>
 
   <label for="scope">Can see</label>
-  <select id="scope" name="scope">
-    {% for option in scope_options %}
-    <option value="{{ option.value }}">{{ option.label }}</option>
-    {% endfor %}
-  </select>
+  <select id="scope" name="scope">{% call scope_choices("") %}{% endcall %}</select>
   <p class="hint">
     Applies to the feed itself, not just what they are shown — content outside the
     scope is never listed and never offered.
@@ -130,11 +127,7 @@
   <p class="hint">Just for you — the same as adding a friend above.</p>
 
   <label for="pair_scope">Can see</label>
-  <select id="pair_scope" name="scope">
-    {% for option in scope_options %}
-    <option value="{{ option.value }}">{{ option.label }}</option>
-    {% endfor %}
-  </select>
+  <select id="pair_scope" name="scope">{% call scope_choices("") %}{% endcall %}</select>
 
   <button type="submit">Pair</button>
 </form>
@@ -176,11 +169,7 @@
           {{ peer.scope_label }}
           {% else %}
           <form method="post" action="/peers/{{ peer.id }}/scope" class="inline">
-            <select name="scope" data-autosubmit aria-label="What {{ peer.label }} can see">
-              {% for option in scope_options %}
-              <option value="{{ option.value }}"{% if peer.scope == option.value %} selected{% endif %}>{{ option.label }}</option>
-              {% endfor %}
-            </select>
+            <select name="scope" data-autosubmit aria-label="What {{ peer.label }} can see">{% call scope_choices(peer.scope) %}{% endcall %}</select>
             <noscript><button type="submit" class="link">Set</button></noscript>
           </form>
           <form method="post" action="/peers/{{ peer.id }}/limits" class="inline">
@@ -204,7 +193,7 @@
         <td class="nowrap">{% if let Some(n) = peer.sharing %}{{ n }} item(s){% if !peer.sharing_size.is_empty() %} <span class="hint">· {{ peer.sharing_size }}</span>{% endif %}{% else %}<span class="hint">—</span>{% endif %}</td>
         <td class="nowrap" title="{{ peer.created_absolute }}">{{ peer.created }}</td>
         {# Never seen: the step they are on, linking to the checklist on their card, instead of a bare "never". #}
-        <td class="nowrap"{% if !peer.last_seen_absolute.is_empty() %} title="{{ peer.last_seen_absolute }}"{% endif %}>{% if peer.last_seen_absolute.is_empty() && !peer.revoked %}<a href="#friend-{{ peer.id }}" title="They have the key but have not used it yet; the card below says which step is next">setting up, {{ peer.setup_done }}/{{ peer.setup.len() }}</a>{% else %}{{ peer.last_seen }}{% endif %}</td>
+        <td class="nowrap"{% if !peer.last_seen_absolute.is_empty() %} title="{{ peer.last_seen_absolute }}"{% endif %}>{% if peer.last_seen_absolute.is_empty() && !peer.revoked %}<a href="#friend-{{ peer.id }}" title="They have the key but have not used it yet; the card below says which step is next">setting up, {{ peer.setup_done() }}/{{ peer.setup.len() }}</a>{% else %}{{ peer.last_seen }}{% endif %}</td>
         <td class="nowrap">{% if !peer.served.is_empty() %}{{ peer.served }}{% if !peer.shared_on.is_empty() %} <span class="hint" title="What their client reports having passed on to other peers">· {{ peer.shared_on }} on</span>{% endif %}{% else %}<span class="hint">—</span>{% endif %}</td>
         <td class="nowrap">
           {% if let Some(pubkey) = peer.pubkey_short %}

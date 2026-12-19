@@ -16,6 +16,12 @@ const TORRENT_MIME: &str = "application/x-bittorrent";
 /// The URLs in `wanted` that qBittorrent does not already list — the additive
 /// half shared by [`QbitClient::set_torrent_trackers`] and
 /// [`QbitClient::add_torrent_trackers`].
+/// A KiB/s cap as the bytes/s qBittorrent's `upLimit` and `setUploadLimit`
+/// take; sharerr's config is KiB/s, matching qBittorrent's own UI.
+fn bytes_per_sec(kib: u64) -> String {
+    (kib * 1024).to_string()
+}
+
 fn missing_from<'a>(existing: &[TrackerEntry], wanted: &'a [Url]) -> Vec<&'a str> {
     sharerr_client::missing_urls(wanted, |url| existing.iter().any(|t| t.url == url))
 }
@@ -82,10 +88,12 @@ impl QbitClient {
                 // data somewhere other than where it sits.
                 .text("contentLayout", "Original")
                 .text("skip_checking", request.skip_checking.to_string())
-                .text("stopped", request.stopped.to_string())
-                // `paused` is the pre-5.0 spelling of `stopped`; sending both keeps
-                // one client working across the versions people actually run.
-                .text("paused", request.stopped.to_string());
+                // Sent rather than left out, so the operator's "do not start
+                // torrents" default cannot leave a share stopped. `paused` is the
+                // pre-5.0 spelling of `stopped`; sending both keeps one client
+                // working across the versions people actually run.
+                .text("stopped", "false")
+                .text("paused", "false");
 
             if let Some(category) = request.category {
                 form = form.text("category", category.to_owned());
@@ -94,9 +102,7 @@ impl QbitClient {
                 form = form.text("tags", tags.to_owned());
             }
             if let Some(kib) = request.limits.upload_limit_kib {
-                // `upLimit` is bytes/s; sharerr's config is KiB/s, matching
-                // qBittorrent's own UI convention.
-                form = form.text("upLimit", (kib * 1024).to_string());
+                form = form.text("upLimit", bytes_per_sec(kib));
             }
             if let Some(ratio) = request.limits.ratio_limit {
                 form = form.text("ratioLimit", ratio.to_string());
@@ -225,9 +231,7 @@ impl QbitClient {
     /// `setShareLimits` requires them and sharerr has no opinion on either.
     pub async fn set_torrent_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
         if let Some(kib) = limits.upload_limit_kib {
-            // `setUploadLimit` is bytes/s; sharerr's config is KiB/s — the
-            // same conversion `add_torrent` makes for `upLimit`.
-            let bytes = (kib * 1024).to_string();
+            let bytes = bytes_per_sec(kib);
             self.send_ok(Method::POST, "torrents/setUploadLimit", |rb| {
                 rb.form(&[("hashes", hash), ("limit", bytes.as_str())])
             })
@@ -245,7 +249,6 @@ impl QbitClient {
             })
             .await?;
         }
-        tracing::info!(hash, ?limits, "applied the configured seeding limits");
         Ok(())
     }
 

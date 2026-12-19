@@ -6,26 +6,19 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use secrecy::SecretString;
+mod common;
+
+use common::{client, client_at};
 use serde_json::json;
 use sharerr_client::{AddRequest, ClientError, ClientKind, SeedingLimits, TorrentClient};
-use sharerr_qbit::QbitClient;
-use sharerr_testkit::mock::{
-    QBIT_API_KEY as API_KEY, base_url, body_text, mount_json, mount_ok, mount_text, requests_to,
-    urls,
-};
+use sharerr_testkit::mock::{body_text, mount_json, mount_ok, mount_text, requests_to, urls};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(server: &MockServer) -> QbitClient {
-    QbitClient::with_api_key(&base_url(server), SecretString::from(API_KEY)).expect("client builds")
-}
-
 #[test]
 fn kind_reports_qbittorrent() {
-    let base = Url::parse("http://localhost:8080").unwrap();
-    let qbit = QbitClient::with_api_key(&base, SecretString::from(API_KEY)).unwrap();
+    let qbit = client_at(&Url::parse("http://localhost:8080").unwrap());
     assert_eq!(TorrentClient::kind(&qbit), ClientKind::QBittorrent);
 }
 
@@ -47,7 +40,7 @@ async fn list_maps_torrents_info_into_torrent_summaries() {
         "/api/v2/torrents/info",
         json!([
             {
-                "hash": "aabbccddeeff00112233445566778899aabbccdd",
+                "hash": "AABBCCDDEEFF00112233445566778899aabbccdd",
                 "name": "Lanternwick.Hollow.S02E01.1080p.WEB-DL.x264-FAKEGRP",
                 "save_path": "/downloads/tv/Lanternwick Hollow/Season 02",
                 "content_path": "/downloads/tv/Lanternwick Hollow/Season 02/lanternwick.s02e01.mkv",
@@ -60,12 +53,11 @@ async fn list_maps_torrents_info_into_torrent_summaries() {
     )
     .await;
 
-    let summaries = TorrentClient::list(&client(&server), None).await.unwrap();
+    let summaries = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(summaries.len(), 1);
     let s = &summaries[0];
+    // Lowercased, as every adapter reports the hash.
     assert_eq!(s.hash, "aabbccddeeff00112233445566778899aabbccdd");
-    assert_eq!(s.category, "sharerr");
-    assert_eq!(s.tags, vec!["sharerr", "cross-seed"]);
     assert!(s.is_seeding);
     assert_eq!(
         s.content_path,
@@ -132,16 +124,40 @@ async fn a_rejected_key_translates_to_auth_rejected() {
     let err = TorrentClient::version(&client(&server)).await.unwrap_err();
     assert!(matches!(err, ClientError::AuthRejected { kind } if kind == ClientKind::QBittorrent));
     assert!(err.is_auth_failure());
+    // Names the credential qBittorrent actually takes, and keeps the hint.
+    let message = err.to_string();
+    assert!(
+        message.starts_with("qBittorrent rejected the API key."),
+        "{message}"
+    );
+    assert!(message.contains("Host-header port mismatch"), "{message}");
+}
+
+#[tokio::test]
+async fn an_undecodable_answer_translates_to_malformed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v2/torrents/info"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("not json"))
+        .mount(&server)
+        .await;
+
+    let err = TorrentClient::list(&client(&server)).await.unwrap_err();
+    assert!(
+        matches!(
+            err,
+            ClientError::Malformed {
+                kind: ClientKind::QBittorrent,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
 }
 
 #[tokio::test]
 async fn an_unreachable_host_translates_to_unreachable_with_the_base_url() {
-    let base = Url::parse(&format!(
-        "http://127.0.0.1:{}",
-        sharerr_testkit::net::closed_port()
-    ))
-    .unwrap();
-    let qbit = QbitClient::with_api_key(&base, SecretString::from(API_KEY)).unwrap();
+    let qbit = client_at(&sharerr_testkit::net::closed_url());
 
     let err = TorrentClient::version(&qbit).await.unwrap_err();
     match &err {
@@ -152,6 +168,8 @@ async fn an_unreachable_host_translates_to_unreachable_with_the_base_url() {
         other => panic!("expected Unreachable, got {other:?}"),
     }
     assert!(err.is_unreachable());
+    let message = err.to_string();
+    assert_eq!(message.matches("qBittorrent").count(), 1, "{message}");
 }
 
 #[tokio::test]
@@ -179,15 +197,11 @@ async fn any_other_failure_translates_to_a_generic_api_error() {
 // the public API and share the one `client` helper rather than a second
 // mocked-server harness in-crate.
 
-fn make_client(base: &str) -> QbitClient {
-    QbitClient::with_api_key(&Url::parse(base).unwrap(), SecretString::from(API_KEY)).unwrap()
-}
-
 /// `login` costs zero requests — proven by never starting a mock server at
 /// all, not just by asserting `Ok`.
 #[tokio::test]
 async fn login_always_succeeds_there_is_no_session_to_establish() {
-    let client = make_client("http://127.0.0.1:8080");
+    let client = client_at(&Url::parse("http://127.0.0.1:8080").unwrap());
     TorrentClient::login(&client).await.unwrap();
 }
 
@@ -201,7 +215,7 @@ async fn version_is_trimmed_and_passed_through() {
 }
 
 #[tokio::test]
-async fn list_maps_hash_tags_paths_and_seeding_state() {
+async fn list_maps_hash_paths_and_seeding_state() {
     let server = MockServer::start().await;
     mount_json(
         &server,
@@ -220,13 +234,11 @@ async fn list_maps_hash_tags_paths_and_seeding_state() {
     )
     .await;
 
-    let list = TorrentClient::list(&client(&server), None).await.unwrap();
+    let list = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].hash, "abc123");
     assert_eq!(list[0].save_path, "/downloads");
     assert_eq!(list[0].content_path, "/downloads/one");
-    assert_eq!(list[0].category, "sharerr");
-    assert_eq!(list[0].tags, vec!["a".to_owned(), "b".to_owned()]);
     assert!(list[0].is_seeding, "state=uploading is seeding");
 }
 
@@ -249,7 +261,7 @@ async fn list_maps_ratio_and_resolves_qbittorrents_sentinels() {
     )
     .await;
 
-    let list = TorrentClient::list(&client(&server), None).await.unwrap();
+    let list = TorrentClient::list(&client(&server)).await.unwrap();
     assert_eq!(list.len(), 4);
     assert_eq!(
         list[3].upload_limit_kib, None,

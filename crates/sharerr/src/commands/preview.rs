@@ -25,8 +25,8 @@ use crate::web::templates::{
     ArrSection, ClientCheck, ClientMismatch, DiagnosticsData, EdgeStyle, EndpointStatus, Glance,
     GluetunSection, ItemFacts, ItemRow, ItemsPage, LibraryRow, LighthouseRow, LighthouseView,
     NodeStatus, PairedPeer, PathRow, PeerEndpointView, PeerGuidePage, PeerRow, PeersPage,
-    RevealedPeer, RunRow, SampleRow, SelectOption, SettingsPage, SetupStep, SortLink, StateCount,
-    StatusPage, TokenStatus, TopologyPage,
+    QbitFields, RevealedPeer, RunRow, SampleRow, SelectOption, SettingsPage, SetupStep, SortLink,
+    StateCount, StatusPage, TokenStatus, TopologyPage, TrackerFields,
 };
 use crate::web::topology::{Channel, FriendNode, Layout, LayoutInput, Seen, SourceNode, layout};
 
@@ -622,8 +622,10 @@ fn totp_page() -> crate::web::templates::TotpPage {
 }
 
 fn settings_page() -> SettingsPage {
-    let mut locks = BTreeMap::new();
-    locks.insert("data_dir".to_owned(), "SHARERR_DATA_DIR".to_owned());
+    // The page borrows the process-wide override map, so the mock is static too.
+    static LOCKS: std::sync::LazyLock<BTreeMap<String, String>> = std::sync::LazyLock::new(|| {
+        BTreeMap::from([("data_dir".to_owned(), "SHARERR_DATA_DIR".to_owned())])
+    });
 
     SettingsPage {
         signed_in: true,
@@ -632,7 +634,7 @@ fn settings_page() -> SettingsPage {
         config_error: None,
         config_notice: None,
         master_key_present: true,
-        locks,
+        locks: &LOCKS,
 
         tag: "sharerr".to_owned(),
 
@@ -645,11 +647,13 @@ fn settings_page() -> SettingsPage {
         // the "other clients" fold renders in its opened state here.
         unselected_client_configured: true,
 
-        qbit_url: "http://qbit.example:8080".to_owned(),
-        qbit_api_key_set: true,
-        qbit_category: "sharerr".to_owned(),
-        qbit_tag: "sharerr".to_owned(),
-        qbit_skip_checking: true,
+        qbit: QbitFields {
+            url: "http://qbit.example:8080".to_owned(),
+            api_key_set: true,
+            category: "sharerr".to_owned(),
+            tag: "sharerr".to_owned(),
+            skip_checking: true,
+        },
 
         transmission_url: "http://transmission.example:9091".to_owned(),
         transmission_username: "sharerr".to_owned(),
@@ -664,6 +668,7 @@ fn settings_page() -> SettingsPage {
         deluge_url: "http://deluge.example:8112".to_owned(),
         deluge_password_set: false,
         deluge_label: "sharerr".to_owned(),
+        deluge_skip_checking: false,
 
         seeding_upload_limit_kib: "2048".to_owned(),
         seeding_ratio_limit: "2.5".to_owned(),
@@ -674,10 +679,12 @@ fn settings_page() -> SettingsPage {
         seeding_hybrid: false,
         feed_magnet_links: false,
 
-        tracker_advertised_host: "seed.example.com".to_owned(),
-        tracker_port: "51413".to_owned(),
-        tracker_advertised_url: String::new(),
-        tracker_token_set: true,
+        tracker: TrackerFields {
+            advertised_host: "seed.example.com".to_owned(),
+            port: "51413".to_owned(),
+            advertised_url: String::new(),
+            token_set: true,
+        },
         // Exercises the rotation-in-progress UI: a previous token still
         // being accepted, seen recently.
         tracker_token_previous_set: true,
@@ -800,7 +807,6 @@ fn peers_page() -> PeersPage {
                     },
                 ],
                 setup: mock_setup(4),
-                setup_done: 4,
             },
             PeerRow {
                 id: 2,
@@ -825,7 +831,6 @@ fn peers_page() -> PeersPage {
                 gossip_key_set: false,
                 endpoints: vec![],
                 setup: mock_setup(1),
-                setup_done: 1,
             },
             PeerRow {
                 id: 3,
@@ -850,7 +855,6 @@ fn peers_page() -> PeersPage {
                 gossip_key_set: false,
                 endpoints: vec![],
                 setup: mock_setup(3),
-                setup_done: 3,
             },
         ],
         error: None,

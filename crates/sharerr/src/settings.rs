@@ -56,12 +56,43 @@ const fn strip_prefix(var: &str) -> &str {
 }
 
 pub fn load(path: &Path) -> Result<Config> {
-    layered(Toml::file(path)).extract().with_context(|| {
-        format!(
-            "failed to load configuration (file: {}, env: SHARERR_*)",
-            path.display()
-        )
-    })
+    layered(Toml::file(path))
+        .extract()
+        .map_err(anyhow::Error::from)
+        .and_then(check)
+        .with_context(|| {
+            format!(
+                "failed to load configuration (file: {}, env: SHARERR_*)",
+                path.display()
+            )
+        })
+}
+
+/// What `Config`'s types cannot say about a document that deserialised,
+/// checked at load and on every save, so a bad value is refused where it is
+/// written rather than met later by the scanner or the seeder.
+fn check(config: Config) -> Result<Config> {
+    for library in &config.library {
+        anyhow::ensure!(
+            library.path.is_absolute(),
+            "[[library]] path {} is not absolute",
+            library.path.display()
+        );
+    }
+    if let Some((a, b)) = crate::library::overlapping_roots(&config.library) {
+        anyhow::bail!(
+            "[[library]] entries overlap: {} and {}",
+            a.display(),
+            b.display()
+        );
+    }
+    if let Some(ratio) = config.seeding.ratio_limit {
+        anyhow::ensure!(
+            ratio.is_finite() && ratio > 0.0,
+            "seeding.ratio_limit must be a positive number, not {ratio}"
+        );
+    }
+    Ok(config)
 }
 
 /// Load, or recover enough of a configuration to keep serving.
@@ -136,6 +167,8 @@ fn doc_str<'a>(doc: &'a toml_edit::DocumentMut, path: &str) -> Option<&'a str> {
 pub fn validate(toml_text: &str) -> Result<Config> {
     layered(Toml::string(toml_text))
         .extract()
+        .map_err(anyhow::Error::from)
+        .and_then(check)
         .context("the edited configuration is not valid")
 }
 
@@ -243,6 +276,39 @@ mod tests {
             assert_eq!(cfg.tag, "sharerr");
             assert_eq!(cfg.server.bind.port(), 8477);
             assert!(cfg.qbittorrent.skip_checking);
+            Ok(())
+        });
+    }
+
+    /// A document that deserialises but names a relative or overlapping
+    /// library, or a ratio goal that is no ratio, is refused at load and on
+    /// save rather than met later by the scanner or the seeder.
+    #[test]
+    fn a_relative_or_overlapping_library_or_a_bad_ratio_does_not_load() {
+        figment::Jail::expect_with(|jail| {
+            for (document, expected) in [
+                (
+                    "[[library]]\npath = \"media/tv\"\nkind = \"tv\"\n",
+                    "not absolute",
+                ),
+                (
+                    "[[library]]\npath = \"/media\"\nkind = \"tv\"\n\
+                     [[library]]\npath = \"/media/films\"\nkind = \"movie\"\n",
+                    "overlap",
+                ),
+                ("[seeding]\nratio_limit = -1.0\n", "positive number"),
+                ("[seeding]\nratio_limit = nan\n", "positive number"),
+            ] {
+                let err = format!("{:#}", validate(document).unwrap_err());
+                assert!(err.contains(expected), "{document:?}: {err}");
+                jail.create_file("sharerr.toml", document)?;
+                let err = format!(
+                    "{:#}",
+                    load(&jail.directory().join("sharerr.toml")).unwrap_err()
+                );
+                assert!(err.contains(expected), "{document:?}: {err}");
+            }
+            assert!(validate("[[library]]\npath = \"/media/tv\"\nkind = \"tv\"\n").is_ok());
             Ok(())
         });
     }

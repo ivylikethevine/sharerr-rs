@@ -5,10 +5,10 @@ use crate::test_support::StubClient;
 use sharerr_client::ClientError;
 use url::Url;
 
-fn seeder(qbit: Arc<dyn TorrentClient>, torrent_dir: PathBuf) -> Seeder {
+fn seeder(client: Arc<dyn TorrentClient>, torrent_dir: PathBuf) -> Seeder {
     crate::test_support::trace();
     Seeder {
-        qbit,
+        client,
         category: "sharerr".to_owned(),
         tag: "sharerr".to_owned(),
         skip_checking: true,
@@ -647,13 +647,8 @@ fn summary(hash: &str, save_path: &str, content_path: &str) -> TorrentSummary {
         name: "whatever".to_owned(),
         save_path: save_path.to_owned(),
         content_path: content_path.to_owned(),
-        category: String::new(),
-        tags: Vec::new(),
         is_seeding: true,
-        is_stopped: false,
-        ratio: None,
-        ratio_limit: None,
-        upload_limit_kib: None,
+        ..TorrentSummary::default()
     }
 }
 
@@ -716,6 +711,20 @@ fn save_path_containment_respects_component_boundaries() {
         &existing,
         Path::new("/media/tv/Show/ep.mkv")
     ));
+}
+
+/// With a content path known, only a directory above the target is asked
+/// for its files: a single-file sibling under the same save path cannot hold
+/// it.
+#[test]
+fn content_path_containment_skips_single_file_siblings() {
+    let target = Path::new("/downloads/tv/Show/ep.mkv");
+    let sibling = summary("aa", "/downloads/tv", "/downloads/tv/other.mkv");
+    let season = summary("bb", "/downloads/tv", "/downloads/tv/Show");
+    let itself = summary("cc", "/downloads/tv/Show", "/downloads/tv/Show/ep.mkv");
+    assert!(!could_contain(&sibling, target));
+    assert!(could_contain(&season, target));
+    assert!(!could_contain(&itself, target));
 }
 
 #[test]

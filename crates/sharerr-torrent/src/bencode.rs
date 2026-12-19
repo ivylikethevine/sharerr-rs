@@ -14,6 +14,7 @@
 //! overflow the stack.
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 
 /// A decoded bencode value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,15 +161,13 @@ pub(crate) fn write_dict(entries: &BTreeMap<Vec<u8>, Value>, out: &mut Vec<u8>) 
 }
 
 pub(crate) fn write_int(value: i64, out: &mut Vec<u8>) {
-    out.push(b'i');
-    out.extend_from_slice(value.to_string().as_bytes());
-    out.push(b'e');
+    // Formatted straight into the buffer; a `Vec`'s `Write` cannot fail.
+    let _ = write!(out, "i{value}e");
 }
 
 /// The `<len>:` prefix of a byte string, for a payload written afterwards.
 pub(crate) fn write_len(len: usize, out: &mut Vec<u8>) {
-    out.extend_from_slice(len.to_string().as_bytes());
-    out.push(b':');
+    let _ = write!(out, "{len}:");
 }
 
 pub(crate) fn write_bytes(bytes: &[u8], out: &mut Vec<u8>) {

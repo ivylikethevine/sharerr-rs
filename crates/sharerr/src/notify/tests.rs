@@ -36,7 +36,7 @@ async fn different_peers_are_independent() {
 // CLAUDE.md). `Webhook`'s fields are private but this module's own tests
 // can still construct one directly, which is exactly the "test the
 // store-backed logic with the secret already resolved" pattern
-// `checks::check_qbit` already uses for the same reason.
+// `checks::check_client` already uses for the same reason.
 
 fn webhook_to(server: &wiremock::MockServer, kind: NotifyKind) -> Webhook {
     Webhook {

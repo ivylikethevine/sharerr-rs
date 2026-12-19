@@ -17,9 +17,7 @@
 </p>
 
 {% call ui::flash_error(error) %}{% endcall %}
-{% if let Some(message) = ok %}
-<p class="ok" role="status">{{ message }}</p>
-{% endif %}
+{% call ui::flash_ok(ok) %}{% endcall %}
 
 {% if let Some(composition) = composition %}
 {# Folded shut by default. The summary carries the headline on its own, so the
@@ -201,8 +199,7 @@
         <td class="nowrap">
           {% if let Some(hash) = item.facts.info_hash %}
           <code title="{{ hash }}">{% if let Some(short) = item.info_hash_short %}{{ short }}{% endif %}</code>
-          <br><button type="button" class="link micro" data-copy-text="{{ hash }}"
-                  aria-label="Copy the full info hash for {{ item.facts.title }}">copy</button>
+          <br>{% call ui::copy_button(hash, "Copy the full info hash for {}"|format(item.facts.title), false) %}{% endcall %}
           {% else %}
           <span class="hint">none yet</span>
           {% endif %}
@@ -210,8 +207,7 @@
         <td class="nowrap">
           {% if let Some(url) = item.facts.announce_url %}
           <code class="truncate" title="{{ url }}">{{ url }}</code>
-          <br><button type="button" class="link micro" data-copy-text="{{ url }}"
-                  aria-label="Copy the full announce URL for {{ item.facts.title }}">copy</button>
+          <br>{% call ui::copy_button(url, "Copy the full announce URL for {}"|format(item.facts.title), false) %}{% endcall %}
           {% else %}
           <span class="hint">none yet</span>
           {% endif %}

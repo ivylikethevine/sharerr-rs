@@ -116,8 +116,13 @@ pub fn base_string(base: &Url) -> String {
 /// path, which silently strips the `/sharerr` prefix a reverse-proxied setup
 /// depends on. `path` must start with `/`.
 pub fn join_path(base: &Url, path: &str) -> String {
+    join_path_str(base.as_str(), path)
+}
+
+/// [`join_path`] for a base held as a string, such as a stored friend URL.
+pub fn join_path_str(base: &str, path: &str) -> String {
     debug_assert!(path.starts_with('/'), "join_path takes an absolute path");
-    format!("{}{path}", base_string(base))
+    format!("{}{path}", base.trim_end_matches('/'))
 }
 
 /// Wrap a bare IPv6 literal in the brackets a URL authority requires.

@@ -20,32 +20,34 @@ use crate::QbitClient;
 use crate::error::QbitError;
 
 impl QbitClient {
-    /// Translate a qBittorrent error into the shared shape.
-    ///
-    /// The two predicates this crate already exposes are exactly the distinction the
-    /// shared error preserves, so nothing is lost: an unreachable service and a
-    /// rejected password stay apart, and everything else becomes an API error carrying
-    /// the original text.
-    fn translate(&self, err: QbitError) -> ClientError {
-        let kind = ClientKind::QBittorrent;
-        if err.is_auth_failure() {
-            return ClientError::AuthRejected { kind };
-        }
-        if err.is_unreachable() {
-            return ClientError::Unreachable {
-                kind,
-                url: self.base_url().to_string(),
-                detail: err.to_string(),
-            };
-        }
-        ClientError::Api {
-            kind,
-            detail: err.to_string(),
-        }
-    }
-
     fn lift<T>(&self, result: std::result::Result<T, QbitError>) -> Result<T> {
-        result.map_err(|e| self.translate(e))
+        result.map_err(translate)
+    }
+}
+
+/// Translate a qBittorrent error into the shared shape, variant for variant:
+/// each shared message names the client itself, so each carries only the
+/// detail, and the key rejection's hint comes back from
+/// [`ClientKind::rejection_hint`].
+fn translate(err: QbitError) -> ClientError {
+    let kind = ClientKind::QBittorrent;
+    match err {
+        QbitError::Unreachable { url, detail } => ClientError::Unreachable { kind, url, detail },
+        QbitError::ApiKeyRejected | QbitError::MalformedApiKey => {
+            ClientError::AuthRejected { kind }
+        }
+        QbitError::Status { status, path, body } => ClientError::Api {
+            kind,
+            detail: format!("HTTP {status} from {path}: {body}"),
+        },
+        QbitError::InvalidTorrent { name } => ClientError::Api {
+            kind,
+            detail: format!("the .torrent file for {name} is not valid"),
+        },
+        QbitError::Decode { path, source } => sharerr_client::malformed(kind, &path, source),
+        err @ (QbitError::Url { .. } | QbitError::Client(_)) => {
+            ClientError::Config(err.to_string())
+        }
     }
 }
 
@@ -65,23 +67,22 @@ impl TorrentClient for QbitClient {
         self.lift(QbitClient::version(self).await)
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
-        let torrents = self.lift(self.torrents_info(category).await)?;
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
+        let torrents = self.lift(self.torrents_info(None).await)?;
 
         Ok(torrents
             .into_iter()
             .map(|t| TorrentSummary {
                 is_seeding: t.is_seeding(),
                 is_stopped: t.is_stopped(),
-                tags: t.tag_list().into_iter().map(str::to_owned).collect(),
                 ratio: Some(t.ratio),
                 ratio_limit: t.ratio_limit_reported(),
                 upload_limit_kib: t.upload_limit_kib_reported(),
-                hash: t.hash,
+                // The shared summary's hash is lowercase, as every adapter folds it.
+                hash: t.hash.to_ascii_lowercase(),
                 name: t.name,
                 save_path: t.save_path,
                 content_path: t.content_path,
-                category: t.category,
             })
             .collect())
     }
@@ -116,11 +117,21 @@ impl TorrentClient for QbitClient {
         self.lift(self.add_torrent_trackers(hash, urls).await)
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
-        self.lift(self.set_torrent_limits(hash, limits).await)
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
+        // qBittorrent takes several hashes in one call, `|`-joined.
+        self.lift(self.set_torrent_limits(&hashes.join("|"), limits).await)
     }
 
     async fn export(&self, hash: &str) -> Result<Option<Vec<u8>>> {
         self.lift(self.export_torrent(hash).await.map(Some))
+    }
+
+    async fn has_category(&self, name: &str) -> Result<Option<bool>> {
+        self.lift(self.categories().await)
+            .map(|categories| Some(categories.contains(name)))
+    }
+
+    async fn create_category(&self, name: &str) -> Result<()> {
+        self.lift(QbitClient::create_category(self, name).await)
     }
 }

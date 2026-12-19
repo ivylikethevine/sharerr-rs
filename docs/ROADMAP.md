@@ -15,40 +15,43 @@ attached.
 
 Verified:
 
-- The `sharerr-store` simplification pass passed
-  `cargo test --workspace --all-features` (1,782 tests). `url` 2.5.9 in
+- `scripts/check.sh clippy test doc` passes over the simplification passes
+  (16CPU/60GB). Before them every group of `scripts/check.sh` passed, `msrv`
+  on the 1.98 toolchain included, with line coverage at 97.13%. `url` 2.5.9 in
   `Cargo.lock` clears RUSTSEC-2026-0592.
 - Mutation phase 5a: every survivor worth killing in `sync/mod.rs`,
   `sync/seed.rs`, `library.rs` and `tracker.rs` is killed, and what is left is
   recorded in `docs/TESTING.md`. Each mutation copy builds inside itself.
-- Items 12 and 27 to 31: `scripts/check.sh fmt clippy test doc` passes
-  (8CPU/15GB).
+- A `scripts/check.sh mutants` sitting runs in PID and network namespaces of
+  its own under a capped systemd scope, and its baseline passes there with no
+  route out (`sharerr-core`'s `paths.rs`, 16CPU/60GB).
 - No script or workflow pipes into `grep -q` (SC2337, shellcheck 0.12.0); the
-  two tag-format checks read a here-string, and `CI` and `Docker` passed on
-  `main` with them.
-- The sync tests make their stand-in media inside the harness's temp dir: the
-  130 `sync::` tests pass, and clippy is clean on `sharerr` (16CPU/60GB).
+  two tag-format checks read a here-string, and `CI` and `Docker` pass with
+  them.
 - `scripts/check.sh --fast terraform` passes, `tofu fmt -check` and
   `tofu validate` over all five lighthouse modules included, on OpenTofu
   1.12.6. The mise lock pins `tofu` and `ci.yml` installs it.
 
 Not done or not run:
 
-- The full `scripts/check.sh` (msrv, coverage) on items 12 and 27 to 31.
+- Coverage, MSRV and CodeQL over the simplification passes.
+- The `light-dark()` palette, the theme toggle's phone-width fix, and the
+  shared tracker form, gluetun fields, copy buttons and flash lines have not
+  been seen in a browser.
 - The pinned OpenTofu 1.13.11, locally or in `ci.yml`'s terraform step.
-- The theme toggle's phone-width fix has not been seen in a narrow preview.
 - The disk saving of line-tables-only dependencies and the uncached coverage
   build, and their effect on build and mutant times (5), are not measured.
 
-Open questions: who may call the local hooks (6), and the held-back
-simplifications (10 to 20, 29 to 106, 115 to 125).
+Open questions: who may call the local hooks (6), and simplifications 45, 49,
+52, 65, 99, 103 and 104.
 
 ## Order of work
 
-- The items under Now: 4, which publishes outside the repo and so starts on
-  the maintainer's word, and 5 a phase at a time.
-- 6, 10 to 20, 29 to 106 and 115 to 125 once their decisions are made; 7
-  once Prowlarr allows it.
+- The simplifications under Now: 69, 91, 97 and 42, all large.
+- 4, which publishes outside the repo and so starts on the maintainer's word,
+  and 5 a phase at a time.
+- 6, 45, 49, 52, 65, 99, 103 and 104 once their decisions are made; 7 once
+  Prowlarr allows it.
 - The items under Later are not scheduled.
 
 ## Now
@@ -67,15 +70,16 @@ simplifications (10 to 20, 29 to 106, 115 to 125).
    against a 109-second suite, so an hour covers about 60. 5a (sync) is done.
    The rest of the crate is 1,781 mutants, about 9.4 hours or 19 sittings at
    19 seconds, below by phase with counts from
-   `cargo mutants --list -p sharerr` taken before 5a (they move with the code;
-   re-list a phase before starting it, then split it by file into sittings of
-   about 95). Each phase records its survivors in `docs/TESTING.md` and kills
-   only the ones whose behaviour matters. A sitting starts as
+   `cargo mutants --list -p sharerr` taken before 5a and before the
+   simplification passes (they move with the code; re-list a phase before
+   starting it, then split it by file into sittings of about 95). Each phase
+   records its survivors in `docs/TESTING.md` and kills only the ones whose
+   behaviour matters. A sitting starts as
    `bash scripts/scratch/mutants.sh ARGS`, which `.claude/settings.json` allows
-   and runs outside the agent sandbox, whose loopback limits fail wiremock
-   tests; its arguments take `-p` for a crate, `--file` for a file, and
+   and runs outside the agent sandbox, inside which the sitting's own sandbox
+   cannot start; its arguments take `-p` for a crate, `--file` for a file, and
    `--iterate` to re-test only the last run's survivors after adding tests.
-   - 5b. Items and settings, 298 left (3): `web/items/mod.rs` (164),
+   - 5b. Items and settings, 298 left (2): `web/items/mod.rs` (164),
      `web/settings/mod.rs` (134); `web/config_io/mod.rs` is done.
    - 5c. Friends, 415 (5): `web/topology/mod.rs` (203), `web/peers.rs` (121),
      `gossip.rs` (48), `pairing.rs` (33), `catalog.rs` (10).
@@ -87,6 +91,36 @@ simplifications (10 to 20, 29 to 106, 115 to 125).
      `commands/serve.rs` (54), `metrics.rs` (43), `gluetun.rs` (33).
    - 5f. The rest, 283 (3): the 21 files under 35 mutants each.
 
+### Simplifications
+
+Left from the simplification passes, each agreed to; "Changes behaviour"
+marks the ones whose fix does.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
+42. **`ClientKind` and `TorrentBackend` as one enum.** Large. The two name the
+    same four clients; merging them makes `sharerr-client` depend on
+    `sharerr-core`.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
+69. **Settings client sections from `TorrentBackend::ALL`.** Large.
+    `settings.html` handles the four clients as five string branches over 12
+    page fields, and `save_rpc_client`'s match restates the config.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
+91. **Shared `sharerr` test helpers.** Large. `with_open_vault` is rebuilt by
+    hand about 17 times; also the `Seeder` literal ×3, the gluetun stub ×2
+    and about nine hand JSON mocks, signing helpers ×2, client configs ×3,
+    and the request recipe ×6.
+
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
+
+97. **Title code.** Large. `ParsedTitle` duplicates `MediaSpec`, `library.rs`
+    keeps its own release-token list, `parse` has two near-identical loops,
+    and `resolve` takes six positional arguments.
+
 ## On hold
 
 6. **IPv6 link-local and IPv4-mapped addresses in `is_private_ip`.** Waits on
@@ -94,7 +128,7 @@ simplifications (10 to 20, 29 to 106, 115 to 125).
    loopback and `fc00::/7`, so `fe80::/10` reads as public; and it never
    canonicalises, so with `server.bind = "[::]:8477"` an IPv4 neighbour
    arrives as `::ffff:a.b.c.d` and reads as public too. Three callers would
-   change: the gluetun refresh hook (`commands/serve.rs`'s `refuse_public`)
+   change: the local hooks' `PrivateCaller` extractor (`commands/serve.rs`)
    would admit those neighbours, the advertised-host check in `web/settings`
    would refuse a typed `fe80::` address, and an announce from `fe80::` would
    take the peer's declared IP. Widens who may call the local hooks, so it
@@ -105,323 +139,58 @@ simplifications (10 to 20, 29 to 106, 115 to 125).
    key, needs Prowlarr to accept a custom base URL for Cardigann indexers. That
    doc says why.
 
-Three simplifications held back from the repo-wide pass, since each changes
-behaviour; each waits on a decision.
+### Simplifications waiting on a decision
 
-10. **Cache the notify webhook and heartbeat URLs** (`notify.rs`'s
-    `stored_url`, and its caller in `commands/serve.rs`). Saves about 1,440
-    Argon2 derivations a day, but a URL the `vault` CLI writes from another
-    process would then take a restart to apply.
-11. **A `light-dark()` palette** in `web/assets/style.css`. Removes about 60
-    lines and narrows browser support to May 2024 and later.
+Each turned out to change behaviour, or to need a structure the code does not
+have, once worked on.
 
 <!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-13. **Dispatch `preview` and `openapi` before the config loads** in
-    `main.rs`. Drops the error log on a bad config.
-
-Seven held back from the `sharerr-store` simplification pass: five change
-behaviour, and two were judged not simpler than what is there. Each is TBD.
-
-14. **Skip a seeding row's write when nothing changed.** TBD. `confirm_seeding`
-    and `set_ratio` (`sharerr-store/src/db.rs`) rewrite every seeding row on
-    every sync pass, one write transaction each, because `item_update!` always
-    bumps `updated_at`; the caller (`sync/mod.rs`) already holds the stored
-    fingerprint and ratio to compare. Skipping stops `updated_at` moving on an
-    unchanged item.
-15. **Entity-neutral store errors.** TBD. A duplicate or invalid friend name
-    comes back as `UserExists` or `InvalidUser`, whose text says "user", so
-    `web/peers.rs` rewrites the message. A `NameTaken`/`InvalidInput` pair, or
-    `from_insert` taking the noun, fixes it at the source and changes the
-    rendered text.
-16. **One long-lived `Vault` in `ServeState`.** TBD. Every `Vault::open` runs
-    the Argon2 derivation (about 16 ms and 19 MiB): each Diagnostics and
-    Topology render, each probe's `WebState::secret`, each gossip round, each
-    notify URL lookup. A cached handle refreshed with `reload()` before a read
-    would miss a rotated master-key file and fail on a vault file replaced
-    since it opened, where a fresh open succeeds. Would cover 10.
-17. **One write transaction per newly shared item.** TBD. `upsert`,
-    `set_seeding`, `set_info_hash_v2`, `set_item_origin` and `set_file_stamp`
-    each commit on their own (`sync/mod.rs`'s share path). Folding them makes
-    a failed origin or stamp write roll back the seeding record, where today
-    the item stays seeding without it, and moves every `fail_after` count in
-    `sync/tests.rs`.
-18. **Doctor reuses the open store, and `MIGRATE_LOCK` goes.** TBD.
-    `/api/v1/doctor` opens a fresh pool and re-runs migrations on every call;
-    passing it the served `Store` stops that, but its check then no longer
-    proves the file opens. The lock in `sharerr-store/src/db.rs` can go only
-    once the syncer also shares `ServeState`'s store rather than opening its
-    own pool.
-19. **The audience filter in SQL.** TBD. `seeding_items_for`
-    (`sharerr-store/src/peers.rs`) reads the whole `item_audience` table on
-    every feed poll to filter in Rust. Filtering in the items query puts the
-    audience rule in SQL beside `PeerLimits::admits`, two definitions where
-    there is one, which `ScopeFilter`'s own doc warns against.
-20. **One prune-to-newest helper.** TBD. `finish_run`, `record_swarm_sample`
-    and `record_peer_endpoint` each write their own `DELETE ... NOT IN
-(SELECT ... LIMIT ?)`, with different partitions and orderings and only
-    the first treating `0` as unbounded. A shared helper would interpolate
-    table, partition and order, which was judged no simpler than three
-    explicit statements.
-
-Held back from the second simplification pass, over the torrent-client, core
-and support crates, `sharerr` and the docs. Each is TBD; "Changes behaviour"
-marks the ones whose fix does.
-
-### Closer to bugs
-
-29. **`GluetunTarget` in core.** TBD. Doctor, Topology and `sharerr sync`
-    now share `GluetunConfig::is_active`; what is left of this item is
-    moving the target enum beside it.
+45. **Default trait methods for adding trackers.** Changes behaviour. The
+    read-modify-write is written twice, and `set_trackers(&[])` differs per
+    client. Transmission keeps a tierless text list and Deluge tiered
+    objects, so a shared default needs a read-and-write-tiers pair of its
+    own, and Transmission's existing list is then re-serialised rather than
+    appended verbatim.
 
 <!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-32. **Lighthouse decoys shaped like real records.** TBD. Changes behaviour. A
-    decoy carries one bare `ip:port`, a real record two or three `http://`
-    endpoints, which tells them apart; the lighthouse crate would own the
-    shape and build both.
-33. **One vault closure for the settings save helper.** TBD. Changes
-    behaviour. `save_notifications` stores the heartbeat URL before
-    validating and opens the vault twice; `save_tracker` invalidates its
-    cache before the commit (`web/settings/mod.rs`).
-34. **`Config::validate` at load.** TBD. Changes behaviour. Absolute,
-    non-overlapping library paths and a finite ratio are checked only by the
-    form and the scanner, so a bad toml loads and fails later.
-35. **Topology legend from `EdgeStyle::ALL`.** TBD. Changes behaviour. The
-    legend has no row for the Restored line style.
-36. **Record signing and admission in the lighthouse crate.** TBD. Signing is
-    hand-written three times, gossip copies the time-skew check, and the
-    server compares pubkeys case-insensitively where the client does not;
-    `sign`, `admit` and `admit_as` there.
+49. **One shared `Failure` type.** Changes behaviour. Two checks sort errors
+    into unreachable, auth-rejected or other, and four renderers split them
+    again. Nesting the failures under one type adds a match level everywhere
+    without removing any renderer's own wording; sharing the wording changes
+    what each page says.
 
-### Torrent-client crates
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-37. **qBittorrent returns `ClientError` directly.** TBD. Changes behaviour.
-    Translating its own error type drops the key hint, turns decode errors
-    into `Api` and doubles the unreachable message; `AuthRejected` would
-    carry the hint.
-38. **Shared `require_success` and `join_under`.** TBD. qBittorrent and the
-    \*arr client each check responses and join base URLs their own way.
-39. **Deluge on `RpcConnection`.** TBD. Deluge re-implements it; the
-    connection's credentials become optional.
-40. **A `refused()` helper.** TBD. Transmission, Deluge and rTorrent each
-    build the "client refused the request" error by hand.
-41. **`TorrentSummary::new` lowercases the hash.** TBD. Three adapters
-    lowercase, qBittorrent does not, and `sync` and Topology lowercase again.
-42. **One client-kind enum with capabilities.** TBD. `skip_checking` lives in
-    three places; config forces it off for non-qBittorrent clients, so the
-    adapters' warnings never fire and Deluge's `seed_mode` is dead.
-    `ClientKind` duplicates `TorrentBackend`.
-43. **Drop dead summary and add fields.** TBD. Changes behaviour. Nothing
-    reads `TorrentSummary::category` or `tags`, `list(category)` serves one
-    doctor count, and `AddRequest::stopped` is never true.
-44. **Drop dead public items in the client crates.** TBD.
-    `RpcConnection::endpoint`, `MAX_ERROR_BODY`, the two per-field
-    `AddRequest` limit setters, `ArrClient::discover`, qBittorrent's public
-    wire methods, rTorrent's `call_batch` and `as_str`.
-45. **Default trait methods for adding trackers.** TBD. The read-modify-write
-    is written twice, and `set_trackers(&[])` differs per client.
-46. **The default `set_limits` logs once.** TBD. Four adapters each log
-    "seeding limits applied" and re-apply limits after an add.
-47. **Drop the "in {kind}" error prefix.** TBD. Changes behaviour. Nine
-    callers in `sync` add it to errors that already name the client.
-48. **Rename qBittorrent-named shared code.** TBD. `Seeder.qbit`,
-    `ResolvedPaths::qbit`, `QbitOutcome` and `check_qbit` serve all four
-    clients.
-49. **One shared `Failure` type.** TBD. Two checks sort errors into
-    unreachable, auth-rejected or other, and four renderers split them again.
-50. **An `ensure_label` trait method.** TBD. Doctor builds a second
-    qBittorrent client just to check categories.
-51. **Deluge matches `RpcError` before text.** TBD. It reads an RPC error by
-    searching the flattened text, and `apply_label`'s doc sits on
-    `write_trackers`.
-52. **One process-wide `reqwest::Client`.** TBD. Each constructor builds its
-    own, so a page load or test button pays a TLS handshake and a rebuild
-    drops warm pools; friend traffic has three more.
-53. **Batched seeding limits.** TBD. Changes behaviour. Limits go out one
-    torrent at a time, two POSTs each on qBittorrent: up to 4,000 requests at
-    a quiet-hours edge.
-54. **`find_existing` filters by `content_path` first.** TBD. Changes
-    behaviour. It calls `files` on every sibling torrent under the save path,
-    about n²/2 calls over a season (`sync/seed.rs`).
-55. **Small copies in the client crates.** TBD. `json!` deep-copies request
-    bodies, qBittorrent decodes to text before parsing, rTorrent allocates a
-    string per XML value, `kib*1024` is written twice, base64 per adapter.
-56. **The \*arr walks set the source once.** TBD. Each stamps its own source
-    and clones the tag list per file, and the Whisparr and Readarr probes run
-    one after the other.
-57. **Deluge remembers created labels.** TBD. Changes behaviour. It sends
-    `label.add` on every add.
-58. **rTorrent uses the shared `content_path`.** TBD. Changes behaviour. It
-    re-implements it.
-59. **Trim client-crate doc comments.** TBD. They narrate refactor history,
-    and some are already wrong (`sharerr-client/src/lib.rs`).
-60. **Shared client-crate test helpers.** TBD. Closed-port URLs ×3
-    (`closed_url` exists), qBittorrent builders ×4, rTorrent XML fixtures, a
-    Transmission matcher ×9, a `TorrentSummary` literal ×3.
+52. **One process-wide `reqwest::Client`.** Each constructor builds its own,
+    so a page load or test button pays a TLS handshake and a rebuild drops
+    warm pools; friend traffic has three more. One pool per process is shared
+    by every wiremock server in a test binary too, where a reused port can
+    hand a test a stale connection, so it wants repeated suite runs before it
+    lands.
 
-### `sharerr`: sync and feeds
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-61. **Parse a `.torrent` once per add.** TBD. Changes behaviour. The seed
-    path parses it up to four times, `with_upstream` re-implements
-    `rewrite_announce`, and the factory sets announce fields three ways;
-    `Torrent::set_announce` and `AnnounceSet::followed_by`.
-62. **`share()` without the six-element tuple.** TBD. A 42-line match unpacks
-    it, and the item's path is resolved twice.
-63. **`write_cached` beside `read_cached`.** TBD. The `.torrent` cache is
-    written three ways.
-64. **One "remove our own torrent".** TBD. `unshare_one` and
-    `prepare_rebuild` each write it.
-65. **Feed rendering without throwaway strings.** TBD. It allocates per item,
-    and jackett and torznab each list the ten media fields.
-66. **Serialise the catalog once.** TBD. It is serialised twice and clones
-    fields it could move (`catalog.rs`).
-67. **List each library root once per scan.** TBD. Each is listed twice, and
-    path suggestion indexes every file under `/media`.
-68. **Use the torrent crate's helpers.** TBD. `sharerr` re-implements
-    `announce_set_for`, `info_hash_from_hex` (twice) and `torrent_file_name`.
+65. **One list of the feeds' media fields.** jackett and torznab each list
+    the ten media fields. The JSON list is named fields because they carry
+    its OpenAPI schema, and Jackett's names differ from the Torznab
+    attributes, so one list needs a schema of its own.
 
-### `sharerr`: web
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-69. **Settings client sections from `TorrentBackend::ALL`.** TBD.
-    `settings.html` handles the four clients as five string branches over 12
-    page fields, and `save_rpc_client`'s match restates the config.
-70. **One builder for the qBittorrent and tracker fields.** TBD. Settings and
-    the wizard each build them, and the wizard copies the tracker form.
-71. **Handlers take the user `require_auth` found.** TBD. Four look it up
-    again, and `login_submit` copies `password_ok`.
-72. **One `parse_secs` and an `Edit::uint`.** TBD. Changes behaviour. Four
-    hand-written seconds parsers and four `i64` conversions.
-73. **Join independent awaits.** TBD. The items page and item detail (with a
-    blocking `exists()`) run them in series, and Topology waits for its
-    source probes before the client probe.
-74. **Read config fields without cloning `Config`.** TBD. Five sites clone it
-    for one or two fields, and the env-override map is cloned every render.
-75. **Template copies.** TBD. The gluetun panel hand-writes field macros,
-    `peers.html` copies its scope select ×3 and copy button ×3, flash
-    messages follow two conventions, and Topology's lanes and accents live in
-    three places.
-76. **`save_libraries` and `save_paths` without tuples.** TBD. Each clones
-    every form cell into one.
-77. **One wizard handler on `Path<WizardStep>`.** TBD. Changes behaviour.
-    Five one-line wrappers, the query struct three times, and
-    `generate_secret` takes a path segment that only accepts "tracker".
+99. **`hash_key` in the store and the lighthouse.** Neither crate depends on a
+    crate the other could take it from, so sharing it means a new dependency.
 
-### `sharerr`: friends, state and ops
+<!-- a gap in the numbers is a shipped item; the comment keeps the formatter from renumbering -->
 
-78. **The last vault writes off the runtime.** TBD. `try_cached_from_vault`'s
-    first-use load, `import_one_peer` and `apply_invite` still write on it;
-    `with_vault`, and one `store_outbound` shared with `set_gossip`.
-79. **The lighthouse loop opens the vault only to look something up.** TBD.
-    Changes behaviour. It opens it every pass, 96 a day, though a pass
-    usually looks up nothing.
-80. **Gossip asks only about active friends.** TBD. Changes behaviour. Each
-    exchange asks about revoked friends and rebuilds the same request per
-    friend.
-81. **`Caller` keeps its friend row.** TBD. It drops the row it loaded, and
-    `pair` reads it again.
-82. **One friends-to-endpoints step.** TBD. Topology and the Friends page
-    write it three times.
-83. **Derive `PeerRow::setup_done`.** TBD. It is stored though derivable, and
-    `friend_tag` holds a placeholder.
-84. **Lighthouse route paths from the crate.** TBD. The client types them by
-    hand; export them and test them against `api_spec()`.
-85. **A `join_path_str` for string bases.** TBD. Three call sites trim a
-    trailing slash by hand.
-86. **Doctor on `checks::snapshot`.** TBD. Changes behaviour. Doctor runs the
-    probes one at a time, and `/api/v1/doctor` wraps it in `spawn_blocking`
-    plus `block_on`.
-87. **One torrent-client probe.** TBD. Diagnostics, probe and Topology each
-    write it.
-88. **One map for the single-secret vault caches.** TBD. Changes behaviour.
-    Six of `VaultCaches`' fields are the same cache.
-89. **A `PrivateCaller` extractor.** TBD. Each local hook repeats the
-    private-address check, and `ApiAuth` and `MetricsAuth` are one extractor
-    twice.
-90. **Small `sharerr` copies.** TBD. `unavailable(&format!)` allocates twice
-    at six sites, `commands/sync.rs` hardcodes the gluetun key name, and
-    doctor restates the qBittorrent path-prefix default.
-91. **Shared `sharerr` test helpers.** TBD. `with_open_vault` is rebuilt by
-    hand about 17 times; also the `Seeder` literal ×3, the gluetun stub ×2
-    and about nine hand JSON mocks, signing helpers ×4, client configs ×3,
-    and the request recipe ×6.
-
-### Core and support crates
-
-92. **One `ClientSecret` enum.** TBD. `TorrentClientConfig` holds two
-    credential `Option`s with exactly one set, so callers carry arms that
-    never run.
-93. **One torrent request type.** TBD. `TorrentRequest`, `SidecarRequest` and
-    a stateless `TorrentFactory` exist for one decision; an optional
-    `sidecars` field replaces them.
-94. **A sync `ensure_ready`.** TBD. Changes behaviour. It duplicates
-    `announce_set` and nothing in the trait awaits; `async-trait` leaves the
-    torrent crate.
-95. **`str_enum!` emits serde.** TBD. Changes behaviour. Eight types spell
-    their wire strings twice, in `rename_all` and as literals.
-96. **A function column in `ARR_WIRING`.** TBD. `Config::service` and a test
-    keep the two in step.
-97. **Title code.** TBD. `ParsedTitle` duplicates `MediaSpec`, `library.rs`
-    keeps its own release-token list, `parse` has two near-identical loops,
-    and `resolve` takes six positional arguments.
-98. **An `InfoHash` newtype.** TBD. Changes behaviour. Hashes are raw bytes in
-    one API and hex in the other, with six conversion sites; `parse_scrape`
-    replaces the public `parse_query`.
-99. **Small core copies.** TBD. `Swarms::snapshot` and `snapshots`,
-    `hash_key` in the store and the lighthouse, two percent-encoders, the
-    lighthouse's copy of the log setup, and `secret_keys!` re-implementing
-    `config_paths!`.
-
-### Core and support crates, continued
-
-100. **sharerr-core's dependencies and `SceneMeta::new`.** TBD. Changes
-     behaviour. `time` is unused, `serde_json` is test-only, and
-     `SceneMeta::new` accepts 2021-02-30.
-101. **`catch_unwind` inside sharerr-probe.** TBD. It promises panic safety
-     that only its caller provides.
-102. **Overlap reading and hashing.** TBD. Hashing takes turns with reads, and
-     hybrid builds run SHA-1 then SHA-256 on one core (`factory.rs`).
-103. **Fewer `.torrent` round trips.** TBD. Each tokened download decodes and
-     re-encodes the file, each build serialises the info dictionary three
-     times, and bencode allocates a string per integer.
-104. **Swarm tracker locking and sweeps.** TBD. A tokio `RwLock` where a std
-     `Mutex` fits, stale swarms swept only by an announce, and announce URLs
-     built as strings then re-parsed.
-105. **The lighthouse refuses before it verifies.** TBD. Changes behaviour. It
-     checks a signature before its cheap table-full refusal, holds the write
-     lock to refuse, and clones and re-serialises every lookup.
-106. **testkit without per-file fsync.** TBD. Changes behaviour.
-     `write_media_file` fsyncs every fixture, and `seed-arr` commits each
-     insert on its own.
-
-### Docs
-
-115. **CLAUDE.md keeps only the agent traps.** TBD. It restates CONTRIBUTING,
-     TESTING, RELEASING and CODEQL: the verification loop, test tiers, CI
-     workflow lists, release gates, "the version is the tag" twice, and the
-     CodeQL policy.
-116. **TESTING owns the fixtures.** TBD. It defers to CLAUDE.md; the fixture
-     list and both `Jail` rules move there.
-117. **One home for the release gates.** TBD. Six docs restate them, and the
-     release-note mechanics are split between CONTRIBUTING and RELEASING.
-118. **CODEQL.md owns the CodeQL policy.** TBD. It appears four times.
-119. **One explanation of private flags and magnets.** TBD. README, SETTINGS
-     and COMPATIBILITY each give it, and README calls them "settled roadmap
-     questions".
-120. **One home each for the test tiers and the MSRV.** TBD. Each appears
-     four times.
-121. **One write-up of the gluetun key and hooks.** TBD. It is written four
-     times, and each deploy layout README restates the shared needs it links
-     to.
-122. **GOVERNANCE, ALTERNATIVES and OPENSSF ownership.** TBD. GOVERNANCE
-     copies CONTRIBUTING, ALTERNATIVES.md is linked only from the index and
-     restates COMPATIBILITY, and OPENSSF cites the wrong owning docs.
-123. **Cut narrated history from the docs.** TBD. RELEASING, CLAUDE.md,
-     SUPPORT, GOVERNANCE, `docker/README.md`, COMPATIBILITY and README.
-124. **Trim SETTINGS' `[gossip]`.** TBD. Five sentences of reasoning that
-     `GossipConfig`'s doc holds.
-125. **OPENSSF-IMPROVEMENTS without its audit narration.** TBD. "As of this
-     pass" and "verified today" run through it.
+103. **A tokened download without a round trip.** Each one decodes and
+     re-encodes the file to rewrite its announce, which the rewrite needs as
+     the code stands.
+104. **Swarm tracker sweeps and announce URLs.** Changes behaviour. Stale
+     swarms are swept only by an announce, and announce URLs are built as
+     strings then re-parsed; building them in place would percent-encode the
+     token segment.
 
 ## Later
 

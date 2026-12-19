@@ -55,23 +55,17 @@ each other or lives together. One library, one place to browse, no
 duplicate storage, no re-downloading what is already on the server, watch
 progress that lives in one place instead of being fragmented across
 instances. If what you actually want is "let my roommate watch what's on my
-server," a shared Plex or Jellyfin login is the right tool, full stop —
-sharerr deliberately does not do media serving; see
-[Compatibility](COMPATIBILITY.md#media-server-library-sources-jellyfin-emby-plex) for
-why that was tried and removed.
+server," a shared Plex or Jellyfin login is the right tool; sharerr does no
+media serving
+([Compatibility](COMPATIBILITY.md#media-server-library-sources-jellyfin-emby-plex)).
 
 Where sharerr wins: no credential or infrastructure sharing at all. A friend
 runs their own Sonarr, Radarr, and torrent client, keeps their own quality
 profiles, naming, and folder layout, and only ever talks to your instance
-the way any indexer talks to an *arr app — over Torznab, with a token. Per-
-friend keys with revoke, and per-friend library scoping (see
-[Compatibility](COMPATIBILITY.md#supported-services)), mean cutting off one friend never
-touches another's access, and neither of you ever holds a credential to the
-other's server. That asymmetry is the actual design point, not an
-afterthought — sharerr's data model has exactly one user per instance, on
-purpose; see [Compatibility's "Multi-user"](COMPATIBILITY.md#multi-user) for why pooling
-several people onto one instance was considered and declined. Friends are
-peers with their own instance, never accounts on yours.
+the way any indexer talks to an *arr app — over Torznab, with a key of their
+own that you can revoke without touching anyone else's. Friends are peers
+with their own instance, never accounts on yours
+([Compatibility's "Multi-user"](COMPATIBILITY.md#multi-user)).
 
 ## What sharerr trades away
 

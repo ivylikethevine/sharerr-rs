@@ -14,14 +14,15 @@
 //! is what actually keeps a step's forms from becoming an open redirect;
 //! this module only ever builds the `next=` values it hands back to itself.
 
-use axum::extract::{Query, State};
-use axum::response::Response;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use sharerr_core::MediaSource;
-use sharerr_core::config::secret_keys;
 
 use super::WebState;
-use super::settings::{arr_section, path_rows, secrets_present, url_or_empty};
+use super::settings::{arr_section, path_rows, qbit_fields, secrets_present, tracker_fields};
 use super::templates::{WizardPage, WizardStep, render};
 
 #[derive(Debug, Default, Deserialize)]
@@ -29,24 +30,19 @@ pub struct WizardQuery {
     saved: Option<String>,
 }
 
-pub async fn welcome(State(state): State<WebState>) -> Response {
-    render(&page(&state, WizardStep::Welcome, None).await)
-}
-
-pub async fn services(State(state): State<WebState>, Query(q): Query<WizardQuery>) -> Response {
-    render(&page(&state, WizardStep::Services, q.saved).await)
-}
-
-pub async fn paths(State(state): State<WebState>, Query(q): Query<WizardQuery>) -> Response {
-    render(&page(&state, WizardStep::Paths, q.saved).await)
-}
-
-pub async fn tracker(State(state): State<WebState>, Query(q): Query<WizardQuery>) -> Response {
-    render(&page(&state, WizardStep::Tracker, q.saved).await)
-}
-
-pub async fn done(State(state): State<WebState>) -> Response {
-    render(&page(&state, WizardStep::Done, None).await)
+/// `/wizard` and `/wizard/{step}`: the welcome page when no step is named,
+/// and a 404 for a step that does not exist.
+pub async fn show(
+    State(state): State<WebState>,
+    step: Result<Path<WizardStep>, PathRejection>,
+    Query(q): Query<WizardQuery>,
+) -> Response {
+    let step = match step {
+        Ok(Path(step)) => step,
+        Err(PathRejection::MissingPathParams(_)) => WizardStep::Welcome,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    render(&page(&state, step, q.saved).await)
 }
 
 /// Gathers the same handful of fields regardless of which step is showing —
@@ -54,7 +50,7 @@ pub async fn done(State(state): State<WebState>) -> Response {
 /// there is nothing to gain from fetching only what one step needs.
 async fn page(state: &WebState, step: WizardStep, saved: Option<String>) -> WizardPage {
     let config = state.serve.config().await;
-    let secrets = secrets_present(&config).await;
+    let secrets = secrets_present(config.vault_path()).await;
     let is_set = |key: &str| secrets.contains(key);
     let locks = super::config_io::env_overrides();
 
@@ -78,18 +74,11 @@ async fn page(state: &WebState, step: WizardStep, saved: Option<String>) -> Wiza
         tag: config.tag.clone(),
         arrs,
 
-        qbit_url: config.qbittorrent.url.to_string(),
-        qbit_api_key_set: is_set(secret_keys::QBITTORRENT_API_KEY),
-        qbit_category: config.qbittorrent.category.clone(),
-        qbit_tag: config.qbittorrent.tag.clone(),
-        qbit_skip_checking: config.qbittorrent.skip_checking,
+        qbit: qbit_fields(&config, &is_set),
 
         path_map,
 
-        tracker_advertised_host: config.tracker.advertised_host.clone().unwrap_or_default(),
-        tracker_port: config.tracker.port.map_or_default(|p| p.to_string()),
-        tracker_advertised_url: url_or_empty(config.tracker.advertised_url.as_ref()),
-        tracker_token_set: is_set(secret_keys::TRACKER_TOKEN),
+        tracker: tracker_fields(&config, &is_set),
     }
 }
 
@@ -130,30 +119,44 @@ mod tests {
         assert_eq!(sources, vec!["sonarr", "radarr"]);
     }
 
-    /// The five route handlers are thin wrappers around `page` — exercised
-    /// directly (rather than only through `page`) so a handler that stops
-    /// forwarding its query or drops its step argument would be caught.
+    /// The handler renders every step the path can name, forwarding its
+    /// query; a path naming no step is a 404.
     #[tokio::test]
-    async fn every_route_handler_renders() {
+    async fn the_handler_renders_every_named_step() {
         let (_dir, serve) = crate::state::fixtures::unconfigured();
         let state = web_state(serve);
-        let no_query = Query(WizardQuery::default());
+        let saved = || {
+            Query(WizardQuery {
+                saved: Some("tracker".to_owned()),
+            })
+        };
 
-        for response in [
-            welcome(State(state.clone())).await,
-            services(State(state.clone()), Query(WizardQuery::default())).await,
-            paths(State(state.clone()), no_query).await,
-            tracker(
-                State(state.clone()),
-                Query(WizardQuery {
-                    saved: Some("tracker".to_owned()),
-                }),
-            )
-            .await,
-            done(State(state.clone())).await,
+        for step in [
+            WizardStep::Welcome,
+            WizardStep::Services,
+            WizardStep::Paths,
+            WizardStep::Tracker,
+            WizardStep::Done,
         ] {
-            assert_eq!(response.status(), StatusCode::OK);
+            let response = show(State(state.clone()), Ok(Path(step)), saved()).await;
+            assert_eq!(response.status(), StatusCode::OK, "{step:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_step_is_not_found() {
+        use tower::ServiceExt as _;
+
+        let (_dir, serve) = crate::state::fixtures::unconfigured();
+        let app = axum::Router::new()
+            .route("/wizard/{step}", axum::routing::get(show))
+            .with_state(web_state(serve));
+        let request = axum::http::Request::get("/wizard/nope")
+            .body(axum::body::Body::empty())
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     /// A configured qBittorrent-side path must round-trip into the rendered

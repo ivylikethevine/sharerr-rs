@@ -31,6 +31,19 @@ fn malformed_config(dir: &tempfile::TempDir) -> std::path::PathBuf {
     config
 }
 
+/// Run `cmd` as `vault list` over an empty vault in `dir`: a command that
+/// loads the config and needs nothing else (`openapi` and `preview` read no
+/// config at all). The data directory comes from the environment, which the
+/// salvage of a malformed config still honours.
+fn list_vault(cmd: &mut Command, dir: &tempfile::TempDir) -> std::process::Output {
+    cmd.env("SHARERR_MASTER_KEY", MASTER_KEY)
+        .env("SHARERR_DATA_DIR", dir.path())
+        .arg("vault")
+        .arg("list")
+        .output()
+        .unwrap()
+}
+
 fn bin() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_sharerr"));
     // Otherwise the binary reads the developer's own config, or /config in a
@@ -144,7 +157,26 @@ fn a_malformed_config_is_reported_but_does_not_abort_the_command() {
     let dir = tempfile::tempdir().unwrap();
     let config = malformed_config(&dir);
 
-    // `--output` so the document does not land in the stream the log shares.
+    let out = list_vault(bin().arg("--config").arg(&config), &dir);
+
+    assert!(
+        out.status.success(),
+        "a bad config must not stop the command: {out:?}"
+    );
+    // `tracing_subscriber::fmt` writes to stdout, not stderr.
+    let logged = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        logged.contains("configuration could not be loaded"),
+        "the failure has to be loud: {logged}"
+    );
+}
+
+/// `openapi` reads no configuration, so a broken one is none of its business.
+#[test]
+fn openapi_ignores_a_malformed_config() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = malformed_config(&dir);
+
     let out = bin()
         .arg("--config")
         .arg(&config)
@@ -154,15 +186,11 @@ fn a_malformed_config_is_reported_but_does_not_abort_the_command() {
         .output()
         .unwrap();
 
-    assert!(
-        out.status.success(),
-        "a bad config must not stop a command that does not need it: {out:?}"
-    );
-    // `tracing_subscriber::fmt` writes to stdout, not stderr.
+    assert!(out.status.success(), "{out:?}");
     let logged = String::from_utf8_lossy(&out.stdout);
     assert!(
-        logged.contains("configuration could not be loaded"),
-        "the failure has to be loud: {logged}"
+        !logged.contains("configuration could not be loaded"),
+        "{logged}"
     );
 }
 
@@ -180,12 +208,7 @@ fn verbosity_flags_raise_the_log_level() {
         for arg in extra {
             cmd.arg(arg);
         }
-        let out = cmd
-            .arg("openapi")
-            .arg("--output")
-            .arg(dir.path().join("openapi.json"))
-            .output()
-            .unwrap();
+        let out = list_vault(&mut cmd, &dir);
         String::from_utf8_lossy(&out.stdout).into_owned()
     };
 
@@ -201,16 +224,14 @@ fn rust_log_overrides_the_verbosity_flags() {
     let dir = tempfile::tempdir().unwrap();
     let config = malformed_config(&dir);
 
-    let out = bin()
-        .env("RUST_LOG", "error")
-        .arg("--config")
-        .arg(&config)
-        .arg("-vv")
-        .arg("openapi")
-        .arg("--output")
-        .arg(dir.path().join("openapi.json"))
-        .output()
-        .unwrap();
+    let out = list_vault(
+        bin()
+            .env("RUST_LOG", "error")
+            .arg("--config")
+            .arg(&config)
+            .arg("-vv"),
+        &dir,
+    );
 
     let logged = String::from_utf8_lossy(&out.stdout);
     assert!(

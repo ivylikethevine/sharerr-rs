@@ -62,8 +62,8 @@ curl -s "http://127.0.0.1:18477/api?t=tvsearch&apikey=$FRIEND_KEY"
 A normal run asserts `t=caps` on both the native and the Jackett-shaped path,
 that Jackett's `server/config` never echoes a key back, and, after a sync,
 that a real Sonarr (and Lidarr on the plain stack) accepts the instance as a
-Torznab indexer. That last one is the check that matters: Sonarr once refused
-the whole feed over a missing `pubDate`, and only a real client caught it.
+Torznab indexer. That last one is the check that matters: Sonarr refuses a
+whole feed over one item's missing `pubDate`, and only a real client shows it.
 The plain stack also checks that Bookshelf's book is listed with its
 Hardcover id, not as a Goodreads one.
 
@@ -208,19 +208,14 @@ original.
 ### Why Prowlarr sits in front of instance B's Radarr
 
 Radarr's direct Torznab indexer has no setting to prefer a `.torrent`
-enclosure over a magnet when a feed offers both, and the first live run
-(before `feed.magnet_links` defaulted off) showed it choosing the magnet
-anyway (qBittorrent-B's record: `has_metadata: false`, a `magnet_uri` whose
-`dn=` was the release title). Every torrent sharerr builds is private by
-default, so a magnet can never complete against it anywhere. Prowlarr's
-per-indexer "Prefer Magnet URL" is the one place this is configurable, so the
-script still pins it to `false` and confirms the pin took — belt-and-braces
-now that the feed advertises no magnet under the default config at all, and
-the setup an operator who does turn `feed.magnet_links` on should still
-copy. A real friend should use the same topology: Radarr through Prowlarr,
-not directly. See
-[`docs/COMPATIBILITY.md`](../docs/COMPATIBILITY.md#the-feeds-magnet-link) for the
-settled decision this leaves in place.
+enclosure over a magnet when a feed offers both, and it picks the magnet,
+which never completes against a private torrent. Prowlarr's per-indexer
+"Prefer Magnet URL" is the one place this is configurable, so the script pins
+it to `false` and confirms the pin took. The feed advertises no magnet under
+the default config, so this matters to an operator who turns
+`feed.magnet_links` on; a real friend should use the same topology either
+way: Radarr through Prowlarr, not directly. See
+[`docs/COMPATIBILITY.md`](../docs/COMPATIBILITY.md#the-feeds-magnet-link).
 
 ### Why `tracker.advertised_host` is a service name here, not `localhost`
 

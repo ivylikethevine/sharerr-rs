@@ -19,7 +19,7 @@ use sharerr_core::{ExternalIds, MediaSpec};
 use crate::client::ArrClient;
 use crate::error::Result;
 use crate::models::{Episode, EpisodeFile, MediaInfo, Series, non_empty, non_zero};
-use crate::{Discovered, Tagged, fetch_tagged};
+use crate::{Discovered, Tagged, Walked, fetch_tagged};
 
 impl Tagged for Series {
     fn tags(&self) -> &[i64] {
@@ -40,10 +40,7 @@ async fn fetch_series(client: &ArrClient, series: &Series) -> Result<SeriesPaylo
     )
 }
 
-pub(crate) async fn discover(
-    client: &ArrClient,
-    tag_ids: &[i64],
-) -> Result<Vec<(Discovered, Vec<i64>)>> {
+pub(crate) async fn discover(client: &ArrClient, tag_ids: &[i64]) -> Result<Walked> {
     let mut series: Vec<Series> = client.get("series", &()).await?;
     // A release title carries `SxxEyy` and nothing saying which order it counts
     // in, so a friend's Sonarr would read an alternate order's numbers as the
@@ -80,6 +77,7 @@ pub(crate) async fn discover(
             ..ExternalIds::default()
         };
 
+        let mut items = Vec::with_capacity(files.len());
         for file in files {
             let Some(&(season, episode)) = numbering.get(&file.id) else {
                 // A file no episode points at. Sonarr can leave these behind after a
@@ -115,8 +113,9 @@ pub(crate) async fn discover(
                 original_path: None,
                 scene: None,
             };
-            discovered.push((item, show.tags.clone()));
+            items.push(item);
         }
+        discovered.push((show.tags.clone(), items));
     }
 
     Ok(discovered)

@@ -6,6 +6,11 @@
 
 mod macros;
 
+/// For [`str_enum!`]'s generated impls, so a crate invoking it needs no
+/// serde of its own.
+#[doc(hidden)]
+pub use serde as __serde;
+
 pub mod config;
 pub mod endpoint;
 pub mod model;

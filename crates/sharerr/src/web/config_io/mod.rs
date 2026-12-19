@@ -63,6 +63,12 @@ impl Edit {
         }
     }
 
+    /// An unsigned setting, as TOML's signed integer; a value past `i64::MAX`
+    /// is stored as that.
+    pub fn uint(path: &'static str, v: u64) -> Self {
+        Self::int(path, sharerr_core::saturating_i64(v))
+    }
+
     pub fn float(path: &'static str, v: f64) -> Self {
         Self {
             path,
@@ -437,11 +443,9 @@ fn header() -> Table {
 ///
 /// Scanned once and memoised: the process environment cannot change after
 /// start, and this is otherwise re-read on every settings and wizard render.
-pub fn env_overrides() -> BTreeMap<String, String> {
+pub fn env_overrides() -> &'static BTreeMap<String, String> {
     static OVERRIDES: std::sync::OnceLock<BTreeMap<String, String>> = std::sync::OnceLock::new();
-    OVERRIDES
-        .get_or_init(|| collect_overrides(std::env::vars()))
-        .clone()
+    OVERRIDES.get_or_init(|| collect_overrides(std::env::vars()))
 }
 
 /// The env-scanning logic, split out so it is testable without mutating the
@@ -481,7 +485,7 @@ fn collect_overrides(vars: impl Iterator<Item = (String, String)>) -> BTreeMap<S
 /// a spare empty row for adding one without it becoming a phantom mapping. A row
 /// with only one side filled is an error rather than a silent drop — it is a
 /// half-finished edit, and discarding it would look like the save failed.
-pub fn parse_path_map(rows: &[(String, String, String)]) -> Result<Vec<PathMapping>> {
+pub fn parse_path_map(rows: &[(&str, &str, &str)]) -> Result<Vec<PathMapping>> {
     let mut mappings = Vec::new();
 
     for (index, (arr, sharerr, qbit)) in rows.iter().enumerate() {
@@ -515,7 +519,7 @@ pub fn parse_path_map(rows: &[(String, String, String)]) -> Result<Vec<PathMappi
 /// Rows with a blank path are dropped — the spare empty row the page renders for
 /// adding one — and an unknown kind is an error rather than a guess, because the
 /// kind decides which feed category every file in the directory lands in.
-pub fn parse_libraries(rows: &[(String, String)]) -> Result<Vec<LibraryConfig>> {
+pub fn parse_libraries(rows: &[(&str, &str)]) -> Result<Vec<LibraryConfig>> {
     let mut libraries = Vec::new();
 
     for (index, (path, kind)) in rows.iter().enumerate() {

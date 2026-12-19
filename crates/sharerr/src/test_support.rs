@@ -98,12 +98,8 @@ pub(crate) fn trace() {
 #[derive(Debug, Default)]
 pub(crate) struct AlwaysReadyTracker;
 
-#[async_trait::async_trait]
 impl sharerr_torrent::TrackerProvider for AlwaysReadyTracker {
-    async fn ensure_ready(&self) -> sharerr_torrent::Result<()> {
-        Ok(())
-    }
-    async fn announce_set(&self) -> sharerr_torrent::Result<sharerr_torrent::AnnounceSet> {
+    fn announce_set(&self) -> sharerr_torrent::Result<sharerr_torrent::AnnounceSet> {
         Ok(sharerr_torrent::AnnounceSet::single(
             url::Url::parse("http://sharerr.example/announce").unwrap(),
         ))
@@ -160,7 +156,7 @@ impl TorrentClient for StubClient {
     async fn version(&self) -> sharerr_client::Result<String> {
         Ok("stub".to_owned())
     }
-    async fn list(&self, _category: Option<&str>) -> sharerr_client::Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> sharerr_client::Result<Vec<TorrentSummary>> {
         Ok(Vec::new())
     }
     async fn files(&self, hash: &str) -> sharerr_client::Result<Vec<TorrentFileEntry>> {
@@ -205,7 +201,7 @@ impl TorrentClient for StubClient {
     }
     async fn apply_limits(
         &self,
-        hash: &str,
+        hashes: &[&str],
         limits: &sharerr_client::SeedingLimits,
     ) -> sharerr_client::Result<()> {
         if self.fail_set_limits {
@@ -214,7 +210,7 @@ impl TorrentClient for StubClient {
         self.set_limits_calls
             .lock()
             .unwrap()
-            .push((hash.to_owned(), *limits));
+            .extend(hashes.iter().map(|hash| ((*hash).to_owned(), *limits)));
         Ok(())
     }
     async fn export(&self, _hash: &str) -> sharerr_client::Result<Option<Vec<u8>>> {

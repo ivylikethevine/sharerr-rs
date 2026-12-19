@@ -33,7 +33,7 @@ use sharerr_core::model::{ExternalIds, MediaSource, MediaSpec, SharedItem};
 
 use secrecy::SecretString;
 
-use sharerr_store::{PeerLimits, PeerScope};
+use sharerr_store::{Peer, PeerLimits, PeerScope};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -805,13 +805,14 @@ pub(crate) async fn collect(
     // building it is one HTTP-URL parse and one percent-encode per recently
     // held endpoint, for every search.
     let announces_encoded = if magnet_links_enabled {
-        state
-            .endpoint()
-            .recent()
-            .iter()
-            .filter_map(|base| sharerr_torrent::announce_url(base, token).ok())
-            .map(|url| encode_component(url.as_ref()))
-            .collect()
+        sharerr_torrent::announce_set_for(&state.endpoint(), token)
+            .ok()
+            .map_or_default(|set| {
+                set.tiers()
+                    .iter()
+                    .map(|url| encode_component(url.as_ref()))
+                    .collect()
+            })
     } else {
         Vec::new()
     };
@@ -877,21 +878,16 @@ async fn search(
 /// who they are. Returning `()` and looking the peer up again inside the search
 /// would mean two lookups that could disagree.
 pub(crate) struct Caller {
-    scope: PeerScope,
+    /// The peer row that authenticated. There is no unauthenticated path, so
+    /// every caller is a real peer, and the gossip endpoints, which need one
+    /// to know who said what, can always resolve it.
+    peer: Peer,
     limits: PeerLimits,
-    /// Which peer row authenticated. There is no unauthenticated path, so
-    /// every caller is a real peer, and the gossip endpoints — which require
-    /// one, to know who said what — can always resolve it.
-    peer_id: i64,
-    /// This peer's own `key_hash` — the value now embedded as the tracker
-    /// token in their magnet links, so an announce it grants can be
-    /// attributed back to them. See `crate::tracker`'s `authenticate_token`.
-    key_hash: String,
 }
 
 impl Caller {
     pub fn scope(&self) -> PeerScope {
-        self.scope
+        self.peer.scope
     }
 
     pub fn limits(&self) -> &PeerLimits {
@@ -899,11 +895,19 @@ impl Caller {
     }
 
     pub fn peer_id(&self) -> i64 {
-        self.peer_id
+        self.peer.id
     }
 
+    /// This peer's own `key_hash`: the tracker token in their magnet links,
+    /// so an announce it grants can be attributed back to them. See
+    /// `crate::tracker`'s `authenticate_token`.
     pub fn key_hash(&self) -> &str {
-        &self.key_hash
+        &self.peer.key_hash
+    }
+
+    /// The whole row, as read when the caller authenticated.
+    pub fn peer(&self) -> &Peer {
+        &self.peer
     }
 }
 
@@ -997,10 +1001,8 @@ async fn check_api_key(
                     "torznab request authenticated"
                 );
                 return Ok(Caller {
-                    scope: peer.scope,
                     limits: peer.limits(),
-                    peer_id: peer.id,
-                    key_hash: peer.key_hash,
+                    peer,
                 });
             }
             Ok(None) => {}

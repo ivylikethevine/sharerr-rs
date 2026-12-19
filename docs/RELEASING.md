@@ -1,11 +1,8 @@
 # Releasing
 
 What a `v*` tag does, the tag scheme every image follows, the one-time setup
-it depends on, and how to rehearse the path without it reaching anyone.
-Every entry on the [Releases page](https://github.com/ivylikethevine/sharerr-rs/releases)
-is a tag that drove it end to end; rehearsing via `workflow_dispatch` is
-still the way to test a change to the workflows themselves without cutting a
-tag.
+it depends on, and how to rehearse the path without it reaching anyone. This
+page owns the release gates; other docs link here rather than restate them.
 
 ## Contents
 
@@ -45,14 +42,8 @@ chain of jobs:
 `ci.yml`, which takes about as long as a build. `publish` needs `gate`, both
 builds and `scan`, and `release` needs `publish`, so a failure anywhere
 upstream promotes neither image and creates no Release. A refusal leaves both
-images at `pending-<sha>`, exactly where a rehearsal leaves them.
-
-This used to be two separate workflow files, each with its own `release`
-environment gate, specifically so a break in one build could never hold up
-the other's release. That has been reversed in favor of the one `publish`
-job above: the two images now always ship together or not at all, trading
-the old failure isolation (a lighthouse-only break no longer lets the sharerr
-image ship on its own) for one release path instead of two.
+images at `pending-<sha>`, exactly where a rehearsal leaves them. The two
+images ship together or not at all: a break in either build holds back both.
 
 Nothing else is published anywhere: no crates.io (see
 [`docs/COMPATIBILITY.md`](COMPATIBILITY.md#publishing-to-cratesio)), no binaries attached
@@ -157,11 +148,10 @@ have actually been promoted — and creates the Releases-tab entry:
 - **What changed**: the `## Release note` section of each pull request
   between the previous non-prerelease tag and this one (so a release covers
   its release candidates too), one bullet per PR. A `none` note is left out.
-  `release-note.yml` warns (without failing) on a PR whose body has no such
-  section, or a blank one; a `dev` → `main` PR's note
-  aggregates the notes of the PRs merged into `dev`. See
-  [`docs/COMPATIBILITY.md`](COMPATIBILITY.md#a-maintained-changelogmd) for why this is
-  the model instead of a `CHANGELOG.md`.
+  How a PR writes one is in
+  [`CONTRIBUTING.md`](CONTRIBUTING.md#commits-and-pull-requests); why this is
+  the model instead of a `CHANGELOG.md` is in
+  [`COMPATIBILITY.md`](COMPATIBILITY.md#a-maintained-changelogmd).
 - **Fallback**: when no PR in the range wrote a note, GitHub's generated list
   of merged PR titles stands in as the body.
 - **Prerelease**: a tag with a `-` segment is marked as a prerelease and is

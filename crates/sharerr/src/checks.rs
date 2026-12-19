@@ -27,7 +27,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use sharerr_arr::{ArrClient, Discovered};
 use sharerr_client::{ClientKind, TorrentClient};
-use sharerr_core::config::{TorrentBackend, TorrentClientConfig};
+use sharerr_core::config::{ClientCredential, TorrentBackend, TorrentClientConfig};
 use sharerr_core::paths::{PathResolver, ResolvedPaths};
 use sharerr_core::{Config, MediaSource};
 use sharerr_deluge::DelugeClient;
@@ -188,12 +188,8 @@ impl PathReport {
     }
 }
 
-/// Resolve every discovered file through the configured mapping and summarise it.
-///
-/// Touches the filesystem — `exists()` per file — which is the entire point: a
-/// mapping that looks plausible and resolves to nothing is the failure being
-/// hunted. Only sharerr's own view can be checked this way; the qBittorrent view
-/// is another container's filesystem and has to be verified against qBittorrent.
+/// [`check_paths_of`] over `discovered` and `config`'s mapping, for tests.
+#[cfg(test)]
 pub fn check_paths(config: &Config, discovered: &[Discovered]) -> PathReport {
     check_paths_of(
         config.path_map.len(),
@@ -204,11 +200,17 @@ pub fn check_paths(config: &Config, discovered: &[Discovered]) -> PathReport {
     )
 }
 
-/// [`check_paths`] over just the two things it needs per file — where the
-/// path came from and the path itself — so a caller that already holds the
-/// discovered items borrowed elsewhere (see [`snapshot`]) does not have to
-/// clone every one of them, and the whole `Config`, to run the walk on a
-/// blocking thread.
+/// Resolve every discovered file through the configured mapping and summarise it.
+///
+/// Touches the filesystem — `exists()` per file — which is the entire point: a
+/// mapping that looks plausible and resolves to nothing is the failure being
+/// hunted. Only sharerr's own view can be checked this way; the qBittorrent view
+/// is another container's filesystem and has to be verified against qBittorrent.
+///
+/// Takes just the two things it needs per file — where the path came from and
+/// the path itself — so [`snapshot`], which holds the discovered items
+/// borrowed, does not clone every one of them, and the whole `Config`, to run
+/// the walk on a blocking thread.
 pub fn check_paths_of<'a>(
     rules: usize,
     resolver: &PathResolver,
@@ -496,7 +498,7 @@ pub fn check_library(library: &sharerr_core::config::LibraryConfig) -> DirOutcom
 
 /// What the torrent client turned out to be.
 #[derive(Debug)]
-pub enum QbitOutcome {
+pub enum ClientOutcome {
     NoCredential,
     CredentialUnreadable(String),
     BadUrl(String),
@@ -527,9 +529,9 @@ pub fn build_torrent_client(
     credential: TorrentCredential,
 ) -> Result<Arc<dyn TorrentClient>, String> {
     Ok(match (backend, credential) {
-        // Unreachable in practice: qBittorrent's `fallback_credential` is `None`, so
-        // nothing ever resolves a `TorrentCredential::Password` for it. Reported
-        // rather than matched away, in case that ever changes.
+        // Unreachable through `resolve_torrent_credential`, which resolves
+        // qBittorrent's `ClientCredential::Bearer` only to an API key. Reported
+        // rather than matched away, since a caller may build any credential.
         (TorrentBackend::Qbittorrent, TorrentCredential::Password(_)) => {
             return Err(
                 "qBittorrent no longer authenticates with a username and password — set an \
@@ -580,11 +582,8 @@ pub fn build_torrent_client(
     })
 }
 
-/// How sharerr proves itself to the torrent client.
-///
-/// Kept as one value rather than two optional arguments so that "which credential
-/// is in play" is decided once, by [`TorrentCredential::choose`], instead of at
-/// every call site — see [`resolve_torrent_credential`], which is that one place.
+/// How sharerr proves itself to the torrent client: the value read from the
+/// vault under the client's [`ClientCredential`], of the same kind.
 #[derive(Debug)]
 pub enum TorrentCredential {
     Password(SecretString),
@@ -593,17 +592,6 @@ pub enum TorrentCredential {
 }
 
 impl TorrentCredential {
-    /// Pick the credential to use, preferring an API key when one is stored.
-    ///
-    /// The key wins because storing one is a deliberate act: an operator who
-    /// generated a key and saved it expects it to be what authenticates, even
-    /// though the password they set up first is still sitting in the vault.
-    pub fn choose(api_key: Option<SecretString>, password: Option<SecretString>) -> Option<Self> {
-        api_key
-            .map(Self::ApiKey)
-            .or_else(|| password.map(Self::Password))
-    }
-
     /// The word to use for this credential in a message aimed at an operator.
     pub fn noun(&self) -> &'static str {
         match self {
@@ -613,30 +601,36 @@ impl TorrentCredential {
     }
 }
 
-/// Read whichever of `client`'s vault keys are configured and resolve them to a
-/// credential, via `secret` — the one place this decision is made.
+/// Read `client`'s vault key via `secret` and resolve it to a credential of
+/// its kind; `None` when nothing is stored under it.
 ///
 /// `sync::build_client`, `web::probe::torrent_client_badge`,
-/// `web::topology::client_node` and `commands::doctor::check_qbit` all route
-/// through here rather than each reading both keys and calling
-/// [`TorrentCredential::choose`] themselves — four places that would
-/// otherwise drift on what "resolve the configured credential" means. `secret`
-/// stays generic over the error type each caller already reports failures as
+/// `web::topology::client_node` and `commands::doctor::check_client` all route
+/// through here. `secret` returns the error each caller reports failures as
 /// (an owned `String` describing what went wrong), rather than forcing every
 /// caller through one concrete vault or reporting type.
 pub fn resolve_torrent_credential(
     client: &TorrentClientConfig<'_>,
     secret: &impl Fn(&'static str) -> Result<Option<SecretString>, String>,
 ) -> Result<Option<TorrentCredential>, String> {
-    let api_key = match client.primary_credential {
-        Some(key) => secret(key)?,
-        None => None,
-    };
-    let password = match client.fallback_credential {
-        Some(key) => secret(key)?,
-        None => None,
-    };
-    Ok(TorrentCredential::choose(api_key, password))
+    let stored = secret(client.credential.vault_key())?;
+    Ok(stored.map(|value| match client.credential {
+        ClientCredential::Bearer(_) => TorrentCredential::ApiKey(value),
+        ClientCredential::SignIn(_) => TorrentCredential::Password(value),
+    }))
+}
+
+/// Check `backend` as `config` configures it, with the credential `secret`
+/// reads: the probe Settings' "Test connection", Diagnostics and Topology all
+/// run.
+pub async fn probe_torrent_client(
+    config: &Config,
+    backend: TorrentBackend,
+    secret: &impl Fn(&'static str) -> Result<Option<SecretString>, String>,
+) -> ClientOutcome {
+    let client = config.torrent_client_for(backend);
+    let credential = resolve_torrent_credential(&client, secret);
+    check_client(backend, client.url, client.login, credential).await
 }
 
 /// Read the configured torrent client's version, which proves both that it
@@ -650,32 +644,32 @@ pub fn resolve_torrent_credential(
 /// Which client this talks to is a configuration choice, and the caller passes the
 /// already-resolved backend rather than guessing from the URL — two clients can
 /// perfectly well live on the same host.
-pub async fn check_qbit(
+pub async fn check_client(
     backend: TorrentBackend,
     url: &Url,
     username: Option<&str>,
     credential: Result<Option<TorrentCredential>, String>,
-) -> QbitOutcome {
+) -> ClientOutcome {
     let credential = match credential {
         Ok(Some(credential)) => credential,
-        Ok(None) => return QbitOutcome::NoCredential,
-        Err(reason) => return QbitOutcome::CredentialUnreadable(reason),
+        Ok(None) => return ClientOutcome::NoCredential,
+        Err(reason) => return ClientOutcome::CredentialUnreadable(reason),
     };
 
     let client = match build_torrent_client(backend, url, username, credential) {
         Ok(client) => client,
-        Err(reason) => return QbitOutcome::BadUrl(reason),
+        Err(reason) => return ClientOutcome::BadUrl(reason),
     };
 
     match client.version().await {
-        Ok(version) => QbitOutcome::Ready {
+        Ok(version) => ClientOutcome::Ready {
             version,
             kind: client.kind(),
             client,
         },
-        Err(err) if err.is_auth_failure() => QbitOutcome::AuthRejected,
-        Err(err) if err.is_unreachable() => QbitOutcome::Unreachable(error_chain(&err)),
-        Err(err) => QbitOutcome::Failed(error_chain(&err)),
+        Err(err) if err.is_auth_failure() => ClientOutcome::AuthRejected,
+        Err(err) if err.is_unreachable() => ClientOutcome::Unreachable(error_chain(&err)),
+        Err(err) => ClientOutcome::Failed(error_chain(&err)),
     }
 }
 

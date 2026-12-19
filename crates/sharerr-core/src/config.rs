@@ -9,43 +9,56 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-/// `(source, config path, vault key)` for every *arr app sharerr reads
-/// config for — the one table [`secret_keys::credential_for`] and
-/// [`config_paths::url_for`] both index.
-///
-/// Previously two independent five-arm matches answering the same
-/// question, each promising "a sixth app means editing one function" —
-/// which meant editing *two* functions, and nothing failed to compile if
-/// only one was updated. [`Config::service`] keeps its own match rather
-/// than joining this table: it returns a reference to one of `Config`'s own
-/// fields, which a `(source, &str, &str)` row cannot express.
-const ARR_WIRING: &[(crate::MediaSource, &str, &str)] = &[
-    (
-        crate::MediaSource::Sonarr,
-        config_paths::SONARR_URL,
-        secret_keys::SONARR_API_KEY,
-    ),
-    (
-        crate::MediaSource::Radarr,
-        config_paths::RADARR_URL,
-        secret_keys::RADARR_API_KEY,
-    ),
-    (
-        crate::MediaSource::Lidarr,
-        config_paths::LIDARR_URL,
-        secret_keys::LIDARR_API_KEY,
-    ),
-    (
-        crate::MediaSource::Readarr,
-        config_paths::READARR_URL,
-        secret_keys::READARR_API_KEY,
-    ),
-    (
-        crate::MediaSource::Whisparr,
-        config_paths::WHISPARR_URL,
-        secret_keys::WHISPARR_API_KEY,
-    ),
+/// How one *arr app is wired into the config: its URL's config path, its
+/// vault key, and its section of [`Config`].
+struct ArrWiring {
+    source: crate::MediaSource,
+    url: &'static str,
+    key: &'static str,
+    service: fn(&Config) -> Option<&ServiceConfig>,
+}
+
+/// Every *arr app sharerr reads config for: the one table
+/// [`secret_keys::credential_for`], [`config_paths::url_for`] and
+/// [`Config::service`] all index, so a sixth app is one row.
+const ARR_WIRING: &[ArrWiring] = &[
+    ArrWiring {
+        source: crate::MediaSource::Sonarr,
+        url: config_paths::SONARR_URL,
+        key: secret_keys::SONARR_API_KEY,
+        service: |c| c.sonarr.as_ref(),
+    },
+    ArrWiring {
+        source: crate::MediaSource::Radarr,
+        url: config_paths::RADARR_URL,
+        key: secret_keys::RADARR_API_KEY,
+        service: |c| c.radarr.as_ref(),
+    },
+    ArrWiring {
+        source: crate::MediaSource::Lidarr,
+        url: config_paths::LIDARR_URL,
+        key: secret_keys::LIDARR_API_KEY,
+        service: |c| c.lidarr.as_ref(),
+    },
+    ArrWiring {
+        source: crate::MediaSource::Readarr,
+        url: config_paths::READARR_URL,
+        key: secret_keys::READARR_API_KEY,
+        service: |c| c.readarr.as_ref(),
+    },
+    ArrWiring {
+        source: crate::MediaSource::Whisparr,
+        url: config_paths::WHISPARR_URL,
+        key: secret_keys::WHISPARR_API_KEY,
+        service: |c| c.whisparr.as_ref(),
+    },
 ];
+
+/// The wiring of `source`, or `None` for the directory source, which has
+/// no URL, credential or service section.
+fn arr_wiring(source: crate::MediaSource) -> Option<&'static ArrWiring> {
+    ARR_WIRING.iter().find(|wiring| wiring.source == source)
+}
 
 /// Vault lookup keys for the credentials that back the configured services.
 pub mod secret_keys;
@@ -70,8 +83,8 @@ mod peer_import;
 mod seeding;
 
 pub use clients::{
-    DelugeConfig, QbitConfig, RtorrentConfig, TorrentBackend, TorrentClientConfig,
-    TransmissionConfig,
+    ClientCredential, DelugeConfig, QbitConfig, RtorrentConfig, TorrentBackend,
+    TorrentClientConfig, TransmissionConfig,
 };
 pub use notifications::{NotificationTrigger, NotificationsConfig, NotifyKind};
 pub use peer_import::{PeerImport, PeerImportDocument};
@@ -245,16 +258,8 @@ impl Config {
     /// Every consumer wants this and none of them should carry a five-way match to
     /// get it — adding a sixth app should mean editing one function.
     pub fn service(&self, source: crate::MediaSource) -> Option<&ServiceConfig> {
-        use crate::MediaSource::{Directory, Lidarr, Radarr, Readarr, Sonarr, Whisparr};
-        match source {
-            Sonarr => self.sonarr.as_ref(),
-            Radarr => self.radarr.as_ref(),
-            Lidarr => self.lidarr.as_ref(),
-            Readarr => self.readarr.as_ref(),
-            Whisparr => self.whisparr.as_ref(),
-            // A directory is configured through `library`, not a service section.
-            Directory => None,
-        }
+        // A directory is configured through `library`, not a service section.
+        arr_wiring(source).and_then(|wiring| (wiring.service)(self))
     }
 
     /// Every *arr app that is actually configured. Directory libraries are not
@@ -312,11 +317,9 @@ impl Config {
             TorrentBackend::Qbittorrent => TorrentClientConfig {
                 url: &self.qbittorrent.url,
                 // qBittorrent authenticates by API key alone — see
-                // `secret_keys::QBITTORRENT_API_KEY`. There is no username/password
-                // fallback to resolve here.
+                // `secret_keys::QBITTORRENT_API_KEY`.
                 login: None,
-                fallback_credential: None,
-                primary_credential: Some(secret_keys::QBITTORRENT_API_KEY),
+                credential: ClientCredential::Bearer(secret_keys::QBITTORRENT_API_KEY),
                 category: &self.qbittorrent.category,
                 tag: &self.qbittorrent.tag,
                 skip_checking: self.qbittorrent.skip_checking,
@@ -324,10 +327,8 @@ impl Config {
             TorrentBackend::Transmission => TorrentClientConfig {
                 url: &self.transmission.url,
                 login: Some(&self.transmission.login),
-                fallback_credential: Some(secret_keys::TRANSMISSION_PASSWORD),
-                // Transmission's RPC has no key auth — only a username and
-                // password — so there is nothing for a caller to prefer.
-                primary_credential: None,
+                // Transmission's RPC has no key auth, only a username and password.
+                credential: ClientCredential::SignIn(secret_keys::TRANSMISSION_PASSWORD),
                 // Transmission has only labels, so the category and tag collapse
                 // into one value, and there is no skip-check switch to honour.
                 category: &self.transmission.label,
@@ -337,10 +338,9 @@ impl Config {
             TorrentBackend::Rtorrent => TorrentClientConfig {
                 url: &self.rtorrent.url,
                 login: Some(&self.rtorrent.login),
-                fallback_credential: Some(secret_keys::RTORRENT_PASSWORD),
                 // rTorrent's XML-RPC has no key auth of its own — see
                 // `sharerr_rtorrent`'s module docs.
-                primary_credential: None,
+                credential: ClientCredential::SignIn(secret_keys::RTORRENT_PASSWORD),
                 // Same collapse as Transmission: one free-text slot
                 // (`d.custom1`) stands in for both category and tag.
                 category: &self.rtorrent.label,
@@ -353,12 +353,11 @@ impl Config {
                 url: &self.deluge.url,
                 // The web UI has a password and no accounts.
                 login: None,
-                fallback_credential: Some(secret_keys::DELUGE_PASSWORD),
-                primary_credential: None,
+                credential: ClientCredential::SignIn(secret_keys::DELUGE_PASSWORD),
                 // Same collapse as Transmission: one label plugin slot.
                 category: &self.deluge.label,
                 tag: &self.deluge.label,
-                skip_checking: false,
+                skip_checking: self.deluge.skip_checking,
             },
         }
     }
@@ -528,8 +527,7 @@ pub struct TrackerConfig {
 
 /// Which of sharerr's own listeners carries the embedded lighthouse, when
 /// [`LighthouseConfig::enabled`] is set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum LighthouseMount {
     /// `server.bind` — the same port as the web UI and the Torznab feed.
     #[default]
@@ -843,8 +841,7 @@ impl Default for SyncConfig {
 /// and books are not, and a misclassified file lands in a Torznab category no
 /// friend's app will search. The kind decides the [`crate::MediaSpec`] variant
 /// each file becomes, and with it the feed category and the peer-scope bucket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryKind {
     Tv,
     Movie,

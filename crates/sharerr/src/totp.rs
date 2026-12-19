@@ -157,16 +157,7 @@ fn base32_decode(text: &str) -> Option<Vec<u8>> {
 /// RFC 3986 percent-encoding of everything but the unreserved characters,
 /// for the URI's label.
 fn percent_encode(text: &str) -> String {
-    use std::fmt::Write as _;
-    let mut out = String::with_capacity(text.len());
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
-            out.push(char::from(byte));
-        } else {
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
+    sharerr_torrent::announce::percent_encode(text.as_bytes())
 }
 
 #[cfg(test)]

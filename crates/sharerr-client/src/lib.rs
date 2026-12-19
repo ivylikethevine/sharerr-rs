@@ -7,7 +7,7 @@
 //! Everything else — scheduling, ratios, RSS, categories as an organising system —
 //! belongs to the client and is none of sharerr's business.
 //!
-//! So the surface here is deliberately narrow — eleven operations. That narrowness is what
+//! So the surface here is deliberately narrow. That narrowness is what
 //! makes a second client tractable at all: qBittorrent, Transmission, Deluge and
 //! rTorrent disagree about almost everything *except* "add this torrent, with the
 //! data already at this path". Announces always go to sharerr's own tracker, so a
@@ -32,7 +32,7 @@ use url::Url;
 
 /// Enough of an error body to identify the problem, bounded so a stray HTML error
 /// page from a misconfigured reverse proxy does not flood the logs.
-pub const MAX_ERROR_BODY: usize = 400;
+const MAX_ERROR_BODY: usize = 400;
 
 /// Clamp an error body for inclusion in a message.
 ///
@@ -80,11 +80,8 @@ pub fn split_tags(raw: &str) -> Vec<&str> {
 
 /// Check an HTTP response's status, returning [`ClientError::AuthRejected`]
 /// or [`ClientError::Api`] as appropriate. `Ok(())` means the response is a
-/// success and the caller may go on to read its body.
-///
-/// Lifted out of `sharerr-transmission` and `sharerr-rtorrent`, which checked
-/// this identically apart from `kind`. `what` names the call for the `Api`
-/// message — typically the RPC method name.
+/// success and the caller may go on to read its body. `what` names the call
+/// for the `Api` message, typically the RPC method name.
 pub fn check_status(kind: ClientKind, status: reqwest::StatusCode, what: &str) -> Result<()> {
     if is_auth_rejection(status) {
         return Err(ClientError::AuthRejected { kind });
@@ -99,9 +96,6 @@ pub fn check_status(kind: ClientKind, status: reqwest::StatusCode, what: &str) -
 }
 
 /// Wrap a response-body decode failure as [`ClientError::Malformed`].
-///
-/// Lifted out of `sharerr-transmission` and `sharerr-rtorrent`, which built
-/// the same message identically apart from `kind`.
 pub fn malformed(kind: ClientKind, what: &str, err: impl std::fmt::Display) -> ClientError {
     ClientError::Malformed {
         kind,
@@ -121,6 +115,12 @@ pub fn decode_json<T: serde::de::DeserializeOwned>(
     serde_json::from_value(value).map_err(|err| malformed(kind, call, err))
 }
 
+/// Standard base64, as the RPC clients send a `.torrent`'s bytes.
+pub fn base64(data: &[u8]) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(data)
+}
+
 /// A client's single label as a tag list: empty when it has none.
 pub fn single_tag(label: String) -> Vec<String> {
     if label.is_empty() {
@@ -130,13 +130,13 @@ pub fn single_tag(label: String) -> Vec<String> {
     }
 }
 
-/// An RPC endpoint behind HTTP Basic Auth, as Transmission and rTorrent speak.
+/// An RPC endpoint a client POSTs to: behind HTTP Basic Auth, as Transmission
+/// and rTorrent speak, or with none, for Deluge, which signs in by a call.
 pub struct RpcConnection {
     kind: ClientKind,
     http: reqwest::Client,
     endpoint: Url,
-    username: String,
-    password: SecretString,
+    basic_auth: Option<(String, SecretString)>,
 }
 
 impl Debug for RpcConnection {
@@ -156,20 +156,30 @@ impl RpcConnection {
             kind,
             http: http_client()?,
             endpoint,
-            username: username.to_owned(),
-            password,
+            basic_auth: Some((username.to_owned(), password)),
         })
     }
 
-    pub fn endpoint(&self) -> &Url {
-        &self.endpoint
+    /// An endpoint with no HTTP authentication of its own.
+    pub fn without_auth(kind: ClientKind, endpoint: Url) -> Result<Self> {
+        Ok(Self {
+            kind,
+            http: http_client()?,
+            endpoint,
+            basic_auth: None,
+        })
     }
 
-    /// An authenticated POST to the endpoint, ready for its body.
+    /// A POST to the endpoint, authenticated where it has credentials, ready
+    /// for its body.
     pub fn post(&self) -> reqwest::RequestBuilder {
-        self.http
-            .post(self.endpoint.clone())
-            .basic_auth(&self.username, Some(self.password.expose_secret()))
+        let request = self.http.post(self.endpoint.clone());
+        match &self.basic_auth {
+            Some((username, password)) => {
+                request.basic_auth(username, Some(password.expose_secret()))
+            }
+            None => request,
+        }
     }
 
     /// Send `request`, naming the endpoint on a transport failure.
@@ -180,17 +190,20 @@ impl RpcConnection {
             .map_err(|e| unreachable(self.kind, self.endpoint.as_str(), &e))
     }
 
-    /// Render the owning client's `Debug` under `name`, with the password redacted.
+    /// Render the owning client's `Debug` under `name`, with the password
+    /// redacted. A client that signs in by a call holds its own password, so
+    /// that one is named redacted here too.
     pub fn debug_as(&self, f: &mut std::fmt::Formatter<'_>, name: &str) -> std::fmt::Result {
-        debug_redacted(
-            f,
-            name,
-            &[
-                ("endpoint", &self.endpoint.as_str() as &dyn Debug),
-                ("username", &self.username as &dyn Debug),
-            ],
-            &["password"],
-        )
+        let endpoint = ("endpoint", &self.endpoint.as_str() as &dyn Debug);
+        match &self.basic_auth {
+            Some((username, _)) => debug_redacted(
+                f,
+                name,
+                &[endpoint, ("username", username as &dyn Debug)],
+                &["password"],
+            ),
+            None => debug_redacted(f, name, &[endpoint], &["password"]),
+        }
     }
 }
 
@@ -214,7 +227,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Build the `reqwest::Client` a torrent client speaks through: the shared
 /// [`DEFAULT_TIMEOUT`], nothing else. One place so a client cannot forget the
-/// timeout — two of the three already had.
+/// timeout.
 pub fn http_client() -> Result<reqwest::Client> {
     http_client_with_timeout(DEFAULT_TIMEOUT)
         .map_err(|e| ClientError::Config(format!("building the HTTP client: {e}")))
@@ -235,9 +248,7 @@ pub fn http_client_with_timeout(
 }
 
 /// Wrap a transport-level failure as [`ClientError::Unreachable`], with the
-/// cause chain rendered via [`error_chain`]. Lifted out of
-/// `sharerr-transmission` and `sharerr-rtorrent`, which built this identically
-/// apart from which field held the URL a client speaks to.
+/// cause chain rendered via [`error_chain`].
 pub fn unreachable(kind: ClientKind, url: &str, err: &reqwest::Error) -> ClientError {
     ClientError::Unreachable {
         kind,
@@ -249,11 +260,7 @@ pub fn unreachable(kind: ClientKind, url: &str, err: &reqwest::Error) -> ClientE
 /// Render a client struct's `Debug` impl with its secret fields redacted.
 ///
 /// `fields` print as given, in order; `redacted` print as `"<redacted>"`,
-/// after them. Lifted out of four backends' hand-written `Debug` impls
-/// (qBittorrent, Transmission, rTorrent, the *arr client), which built this
-/// identically apart from field names — including the
-/// `finish_non_exhaustive` justification comment, previously copy-pasted
-/// four times over.
+/// after them.
 pub fn debug_redacted(
     f: &mut std::fmt::Formatter<'_>,
     name: &str,
@@ -361,7 +368,33 @@ impl ClientKind {
         }
     }
 
-    /// Whether a BEP 52 hybrid torrent keeps its v1 info hash as this client.s
+    /// What this client authenticates sharerr with, as a rejection names it.
+    pub fn credential(self) -> &'static str {
+        match self {
+            Self::QBittorrent => "API key",
+            Self::Deluge => "password",
+            Self::Transmission | Self::Rtorrent => "username or password",
+        }
+    }
+
+    /// What else a rejection can mean, where the client has a known trap;
+    /// empty, or a sentence that starts with `. `.
+    pub fn rejection_hint(self) -> &'static str {
+        match self {
+            Self::QBittorrent => {
+                ". Check the qbittorrent.api_key entry in the vault matches the key in \
+                 Options -> Web UI -> API key — rotating the key there invalidates the old \
+                 one immediately. This could also be a Host-header port mismatch: \
+                 qBittorrent validates the Host header's port against its own WebUI port, \
+                 so reaching it through a remapped docker port or a reverse proxy on a \
+                 different port is rejected the same way. API keys need qBittorrent 5.2 \
+                 or newer"
+            }
+            Self::Transmission | Self::Rtorrent | Self::Deluge => "",
+        }
+    }
+
+    /// Whether a BEP 52 hybrid torrent keeps its v1 info hash as this client's
     /// identity for it. sharerr joins its store to the client by that hash, so a
     /// client that reports a hybrid under its v2 hash instead is handed plain v1
     /// torrents. Deluge does (libtorrent 2 prefers the v2 hash); qBittorrent and
@@ -395,7 +428,7 @@ pub enum ClientError {
         detail: String,
     },
 
-    #[error("{kind} rejected the username or password")]
+    #[error("{kind} rejected the {}{}", kind.credential(), kind.rejection_hint())]
     AuthRejected { kind: ClientKind },
 
     #[error("{kind} refused the request: {detail}")]
@@ -428,7 +461,7 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 /// Deliberately not the union of every client's fields: this is what sharerr's
 /// reconciliation actually reads, and a field nobody reads is a field two clients
 /// have to agree about for no reason.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct TorrentSummary {
     /// Lowercase hex info hash. sharerr's join key between its store and the client.
     pub hash: String,
@@ -439,14 +472,10 @@ pub struct TorrentSummary {
     /// Full path of the content: the file itself for a single-file torrent, the
     /// root directory for a multi-file one.
     ///
-    /// qBittorrent reports this directly. Transmission does not, so its client
-    /// derives it as `downloadDir` joined with the torrent name — which is the same
-    /// thing, and is what makes cross-seed detection work identically on both.
+    /// qBittorrent reports this directly; the other clients derive it from a
+    /// directory and the torrent name with [`content_path`], so cross-seed
+    /// detection works alike on every client.
     pub content_path: String,
-    /// qBittorrent's category, or Transmission's first label. Empty when unset.
-    pub category: String,
-    /// qBittorrent's tags, or Transmission's labels.
-    pub tags: Vec<String>,
     /// Whether the client considers this complete and uploading.
     pub is_seeding: bool,
     /// Whether someone stopped (paused) this torrent in the client, so it
@@ -555,8 +584,6 @@ pub struct AddRequest<'a> {
     /// complete, and seeds. `true` is faster on a large library and will happily
     /// seed mismatched data if the path is wrong.
     pub skip_checking: bool,
-    /// Add without starting. Used by dry runs and tests.
-    pub stopped: bool,
     /// The seeding goal, applied at add time. The one exception to this trait's
     /// "ratios and scheduling belong to the client" rule at the module level:
     /// sharerr states the goal here (and restates it through
@@ -577,7 +604,6 @@ impl<'a> AddRequest<'a> {
             category: None,
             tags: None,
             skip_checking: false,
-            stopped: false,
             limits: SeedingLimits::default(),
         }
     }
@@ -603,12 +629,6 @@ impl<'a> AddRequest<'a> {
     /// Skip the hash check on add. See the field docs before setting this.
     pub fn skip_checking(mut self, skip: bool) -> Self {
         self.skip_checking = skip;
-        self
-    }
-
-    /// Add the torrent without starting it.
-    pub fn stopped(mut self, stopped: bool) -> Self {
-        self.stopped = stopped;
         self
     }
 
@@ -661,12 +681,8 @@ pub trait TorrentClient: Send + Sync + Debug {
     /// The client's version string. Proof of both reachability and authentication.
     async fn version(&self) -> Result<String>;
 
-    /// Torrents the client knows about, optionally narrowed to one category.
-    ///
-    /// A client with no notion of categories may filter on labels instead, or
-    /// ignore the filter and let the caller do it — the caller must not assume the
-    /// filter was applied.
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>>;
+    /// Every torrent the client knows about.
+    async fn list(&self) -> Result<Vec<TorrentSummary>>;
 
     /// The files inside one torrent.
     async fn files(&self, hash: &str) -> Result<Vec<TorrentFileEntry>>;
@@ -719,14 +735,40 @@ pub trait TorrentClient: Send + Sync + Debug {
     /// no per-torrent ratio) applies what it can and logs the rest, matching
     /// what its `add` does.
     async fn set_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
-        if limits.is_empty() {
-            return Ok(());
-        }
-        self.apply_limits(hash, limits).await
+        self.set_limits_many(&[hash], limits).await
     }
 
-    /// [`Self::set_limits`] with at least one field set: the client's own call.
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()>;
+    /// [`Self::set_limits`] for several torrents sharing one goal, in as few
+    /// requests as the client allows.
+    async fn set_limits_many(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
+        if limits.is_empty() || hashes.is_empty() {
+            return Ok(());
+        }
+        self.apply_limits(hashes, limits).await?;
+        tracing::info!(
+            torrents = hashes.len(),
+            ?limits,
+            "applied the configured seeding limits"
+        );
+        Ok(())
+    }
+
+    /// [`Self::set_limits_many`] with at least one field set and one hash:
+    /// the client's own call.
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()>;
+
+    /// Whether the client lists `name` among its categories, for a client
+    /// whose categories exist apart from the torrents filed under them
+    /// (qBittorrent); `Ok(None)` from one whose labels need no creating.
+    async fn has_category(&self, _name: &str) -> Result<Option<bool>> {
+        Ok(None)
+    }
+
+    /// Create the category `name`, for a client [`Self::has_category`]
+    /// answers for; a no-op elsewhere.
+    async fn create_category(&self, _name: &str) -> Result<()> {
+        Ok(())
+    }
 
     /// The `.torrent` bytes for a torrent the client already holds.
     ///
@@ -793,13 +835,12 @@ mod tests {
         );
     }
 
-    /// The defaults are the safe ones: verify what is on disk, and start seeding.
+    /// The default is the safe one: verify what is on disk.
     #[test]
-    fn the_defaults_verify_and_start() {
+    fn the_default_verifies() {
         let data = b"x";
         let request = AddRequest::new(data, "abc123", "a.torrent", "/downloads");
         assert!(!request.skip_checking, "skipping the check must be opt-in");
-        assert!(!request.stopped);
     }
 
     /// The cause chain is the whole reason this helper exists: reqwest's own
@@ -874,16 +915,10 @@ mod tests {
     fn reported(upload_limit_kib: Option<u64>, ratio_limit: Option<f64>) -> TorrentSummary {
         TorrentSummary {
             hash: "abc".to_owned(),
-            name: String::new(),
-            save_path: String::new(),
-            content_path: String::new(),
-            category: String::new(),
-            tags: Vec::new(),
             is_seeding: true,
-            is_stopped: false,
-            ratio: None,
             ratio_limit,
             upload_limit_kib,
+            ..TorrentSummary::default()
         }
     }
 
@@ -1003,7 +1038,7 @@ mod tests {
         async fn version(&self) -> Result<String> {
             Err(ClientError::AuthRejected { kind: self.kind() })
         }
-        async fn list(&self, _: Option<&str>) -> Result<Vec<TorrentSummary>> {
+        async fn list(&self) -> Result<Vec<TorrentSummary>> {
             Ok(Vec::new())
         }
         async fn files(&self, _: &str) -> Result<Vec<TorrentFileEntry>> {
@@ -1021,7 +1056,7 @@ mod tests {
         async fn add_trackers(&self, _: &str, _: &[Url]) -> Result<()> {
             Ok(())
         }
-        async fn apply_limits(&self, _: &str, _: &SeedingLimits) -> Result<()> {
+        async fn apply_limits(&self, _: &[&str], _: &SeedingLimits) -> Result<()> {
             self.applied
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())

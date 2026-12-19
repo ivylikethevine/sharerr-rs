@@ -41,8 +41,8 @@ The full comparison is [the "Which one" table](../README.md#which-one).
    ```
 
    - `EXTERNAL_NETWORK`: the network name from step 1.
-   - `SHARERR_MASTER_KEY`: generate once with `openssl rand -base64 32` and
-     keep it; losing it loses every stored credential.
+   - `SHARERR_MASTER_KEY`: see
+     [what every layout needs](../README.md#what-every-layout-needs).
    - `MEDIA_PATH`: the library on the host, mounted read-only at `/media`. It
      must be the same bytes your torrent client seeds.
    - `TZ` and `RUST_LOG` have working defaults.
@@ -101,5 +101,3 @@ The full comparison is [the "Which one" table](../README.md#which-one).
   reach it through their gluetun by name (`http://gluetun:8080`), which
   leaves sharerr announcing your real address while qBittorrent announces
   the tunnel's. The last section of `compose.yaml` spells out both.
-- **Nothing else goes in `environment:`.** Any `SHARERR_*` variable pins its
-  setting and the Settings page discards a save to it.

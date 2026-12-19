@@ -78,8 +78,20 @@
   {% call locked(locks, key) %}{% endcall %}
 {%- endmacro %}
 
+{#- A redirect's one-shot outcome: an error, and a success. -#}
 {%- macro flash_error(message) %}
 {%- if let Some(message) = message %}<p class="error" role="alert">{{ message }}</p>{% endif %}
+{%- endmacro %}
+{%- macro flash_ok(message) %}
+{%- if let Some(message) = message %}<p class="ok" role="status">{{ message }}</p>{% endif %}
+{%- endmacro %}
+
+{#- A button that copies `text`, with `note` adding where it says it did. -#}
+{%- macro copy_button(text, label, note) %}
+<button type="button" class="link micro" data-copy-text="{{ text }}" aria-label="{{ label }}">copy</button>
+{%- if note %}
+<span class="hint" data-copy-note></span>
+{%- endif %}
 {%- endmacro %}
 
 {#- A checklist step's mark, spoken as well as drawn. -#}
@@ -121,8 +133,7 @@
         <td>{{ row.title }}</td>
         <td class="nowrap">
           <code class="truncate" title="{{ row.hash }}">{{ row.hash }}</code>
-          <button type="button" class="link micro" data-copy-text="{{ row.hash }}"
-                  aria-label="Copy the info hash for {{ row.title }}">copy</button>
+          {% call copy_button(row.hash, "Copy the info hash for {}"|format(row.title), false) %}{% endcall %}
         </td>
       </tr>
       {% endfor %}
@@ -149,11 +160,11 @@
 {% endmacro %}
 
 {#- `full` adds the explanations the settings page has room for. -#}
-{% macro qbit_form(locks, master_key_present, url, api_key_set, category, tag, skip_checking, next, full) %}
+{% macro qbit_form(locks, master_key_present, qbit, next, full) %}
 <form method="post" action="/settings/qbittorrent{{ next }}" class="panel">
-  {% call text_field(locks, "qbittorrent.url", "qbit_url", "url", "URL", url, "", "", true) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.url", "qbit_url", "url", "URL", qbit.url, "", "", true) %}{% endcall %}
 
-  {% call secret_field(master_key_present, "qbit_api_key", "API key", "api_key", api_key_set, "clear_api_key", "Remove the stored API key") %}{% endcall %}
+  {% call secret_field(master_key_present, "qbit_api_key", "API key", "api_key", qbit.api_key_set, "clear_api_key", "Remove the stored API key") %}{% endcall %}
   <p class="hint">
     Generate one under Options &rarr; Web UI &rarr; API key (qBittorrent 5.2 or
     newer).{% if full %} This is the only credential sharerr uses to sign in — it does not
@@ -161,11 +172,11 @@
     invalidates the old one immediately.{% endif %}
   </p>
 
-  {% call text_field(locks, "qbittorrent.category", "qbit_category", "category", "Category for sharerr's torrents", category, "", "", false) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.category", "qbit_category", "category", "Category for sharerr's torrents", qbit.category, "", "", false) %}{% endcall %}
 
-  {% call text_field(locks, "qbittorrent.tag", "qbit_tag", "tag", "Tag for sharerr's torrents", tag, "", "", false) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.tag", "qbit_tag", "tag", "Tag for sharerr's torrents", qbit.tag, "", "", false) %}{% endcall %}
 
-  {% call check_field(locks, "qbittorrent.skip_checking", "skip_checking", skip_checking, "Skip the hash check when adding a torrent") %}{% endcall %}
+  {% call check_field(locks, "qbittorrent.skip_checking", "skip_checking", qbit.skip_checking, "Skip the hash check when adding a torrent") %}{% endcall %}
   <p class="hint">
     {% if full %}On by default — faster on a large library. Turn it off while you're still
     confirming your path mappings{% else %}On by default. Turn it off while you're still confirming your path mappings
@@ -175,6 +186,49 @@
 
   <button type="submit">Save</button>
   {% call test_button("qbittorrent", "Test connection") %}{% endcall %}
+</form>
+{% endmacro %}
+
+{#- `full` adds the advanced URL field and the explanations the settings page has
+    room for; the wizard keeps the stored URL in a hidden input. The call's body
+    is the hint under the host field. -#}
+{% macro tracker_form(locks, master_key_present, tracker, next, full, gluetun_resolves) %}
+<form method="post" action="/settings/tracker{{ next }}" class="panel">
+  <p class="hint">
+    sharerr serves announces itself, from this instance, whichever torrent client
+    seeds. It answers only for torrents sharerr made.
+  </p>
+
+  {% if gluetun_resolves %}
+  {% call text_field(locks, "tracker.advertised_host", "advertised_host", "advertised_host", "Advertised host", tracker.advertised_host, "optional — gluetun below resolves this", "", false) %}{% endcall %}
+  {% else %}
+  {% call text_field(locks, "tracker.advertised_host", "advertised_host", "advertised_host", "Advertised host", tracker.advertised_host, "the name or IP your friends reach you on", "", false) %}{% endcall %}
+  {% endif %}
+  {{ caller() }}
+
+  {% call text_field(locks, "tracker.port", "tracker_port", "port", "Announce port", tracker.port, "default: this server's own port", "numeric", false) %}{% endcall %}
+
+  {% if full %}
+  {% call text_field(locks, "tracker.advertised_url", "advertised_url", "advertised_url", "Advertised URL (advanced)", tracker.advertised_url, "e.g. https://example.com/sharerr — overrides host and port", "", false) %}{% endcall %}
+  <p class="hint">
+    For reverse-proxied or IPv6 setups: a full base URL with scheme and any path
+    prefix. When set, it wins over the host and port above.
+  </p>
+  {% else %}
+  <input type="hidden" name="advertised_url" value="{{ tracker.advertised_url }}">
+  {% endif %}
+
+  {% call secret_field(master_key_present, "tracker_token", "Tracker token", "token", tracker.token_set, "clear_token", "Remove the stored token") %}{% endcall %}
+  <p class="hint">
+    {% if full %}When set, the token is embedded in every announce URL, so holding the
+    <code>.torrent</code> is what grants the right to announce. Changing it
+    invalidates torrents already published — leave it alone unless you mean to
+    cut off existing peers.{% else %}Optional, but recommended: without one, every friend shares the same
+    tracker token. Generate one from the Tracker section on Settings, or paste
+    one here.{% endif %}
+  </p>
+
+  <button type="submit">Save</button>
 </form>
 {% endmacro %}
 

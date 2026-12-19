@@ -33,23 +33,6 @@ macro_rules! item_update {
 
 pub(crate) static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
-/// Serialises [`Store::open`] within this process.
-///
-/// `ServeState::store()`'s check-then-open and `doctor`'s database check, which
-/// `/api/v1/doctor` reaches in-process, can each open a pool against the same
-/// file, so on a fresh start (or an upgrade with a pending migration) they can
-/// race each other in two ways: the very
-/// first connection's WAL/pragma setup against a brand new file can itself
-/// return `SQLITE_BUSY` immediately rather than waiting out `busy_timeout`,
-/// and sqlx-sqlite's own migration `lock`/`unlock` are no-ops over
-/// migrations that are plain `CREATE TABLE`/`ALTER TABLE ADD COLUMN` with no
-/// `IF NOT EXISTS`, so a migration loser fails with "already exists". Either
-/// way the feed answers 503, or the syncer is marked blocked until the next
-/// retry. This only needs to be process-wide, not cross-process: two `serve`
-/// processes pointed at the same database file is already a
-/// misconfiguration this project does not support.
-static MIGRATE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -77,16 +60,19 @@ pub enum StoreError {
     #[error("too many concurrent password checks — try again shortly")]
     TooBusy,
 
-    #[error("a user named {username:?} already exists")]
-    UserExists { username: String },
+    /// A name the UNIQUE constraint refused: a username or a friend's label,
+    /// which `noun` names.
+    #[error("there is already a {noun} called {name:?}")]
+    NameTaken { noun: &'static str, name: String },
 
-    /// Rejected before hashing. `&'static str` rather than `String` because every
-    /// one of these is a fixed message safe to render straight back to the form.
+    /// A name or password rejected before anything was written. `&'static str`
+    /// rather than `String` because every one of these is a fixed message safe
+    /// to render straight back to the form.
     #[error("{0}")]
-    InvalidUser(&'static str),
+    InvalidInput(&'static str),
 
     /// A gossip URL that failed to parse. Carries the offending value because,
-    /// unlike [`Self::InvalidUser`], the message isn't a fixed string —
+    /// unlike [`Self::InvalidInput`], the message isn't a fixed string —
     /// [`Store::set_peer_gossip_url`](crate::Store::set_peer_gossip_url) is
     /// the one place that validates a friend's advertised URL, so both
     /// `web::peers::set_gossip` and the `[[peers]]` bootstrap importer get
@@ -100,11 +86,13 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    /// An `INSERT` failure, naming `name` when the UNIQUE constraint refused it.
-    pub(crate) fn from_insert(err: sqlx::Error, name: &str) -> Self {
+    /// An `INSERT` failure, naming the `noun` called `name` when the UNIQUE
+    /// constraint refused it.
+    pub(crate) fn from_insert(err: sqlx::Error, noun: &'static str, name: &str) -> Self {
         match &err {
-            sqlx::Error::Database(db) if db.is_unique_violation() => Self::UserExists {
-                username: name.to_owned(),
+            sqlx::Error::Database(db) if db.is_unique_violation() => Self::NameTaken {
+                noun,
+                name: name.to_owned(),
             },
             _ => Self::Sql(err),
         }
@@ -128,6 +116,13 @@ pub struct Store {
 impl Store {
     /// Open (creating if needed) the database at `path` and apply migrations,
     /// pruning the self-growing tables to `retention` (see [`crate::retention`]).
+    ///
+    /// One open per file per process: two pools racing on a fresh file can
+    /// fail the very first connection's WAL setup with an immediate
+    /// `SQLITE_BUSY`, or a migration with "already exists" (sqlx-sqlite's
+    /// migration lock is a no-op, and the migrations have no
+    /// `IF NOT EXISTS`). `serve` opens once and shares the handle, `doctor`
+    /// included.
     pub async fn open(path: &Path, retention: crate::Retention) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|source| StoreError::DataDir {
@@ -145,12 +140,6 @@ impl Store {
             .foreign_keys(true)
             .busy_timeout(std::time::Duration::from_secs(10));
 
-        // Held across both connecting and migrating: on a brand new file the
-        // very first connection's WAL/pragma setup can itself race a second
-        // pool doing the same (`SQLITE_BUSY`, immediate rather than retried:
-        // `busy_timeout` does not cover it), before either reaches
-        // `MIGRATOR.run`. See `MIGRATE_LOCK`.
-        let _guard = MIGRATE_LOCK.lock().await;
         Self::from_options(opts, 5, retention).await
     }
 
@@ -919,10 +908,10 @@ pub(crate) fn validate_name(
 ) -> Result<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err(StoreError::InvalidUser(blank_msg));
+        return Err(StoreError::InvalidInput(blank_msg));
     }
     if trimmed.chars().count() > 64 {
-        return Err(StoreError::InvalidUser(long_msg));
+        return Err(StoreError::InvalidInput(long_msg));
     }
     Ok(trimmed.to_owned())
 }

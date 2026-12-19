@@ -8,13 +8,8 @@ pub enum QbitError {
     Unreachable { url: String, detail: String },
 
     #[error(
-        "qBittorrent rejected the API key. Check the qbittorrent.api_key entry in the \
-         vault matches the key in Options -> Web UI -> API key — rotating the key \
-         there invalidates the old one immediately. This could also be a Host-header \
-         port mismatch: qBittorrent validates the Host header's port against its own \
-         WebUI port, so reaching it through a remapped docker port or a reverse proxy \
-         on a different port is rejected the same way. API keys need qBittorrent 5.2 \
-         or newer"
+        "qBittorrent rejected the API key{}",
+        sharerr_client::ClientKind::QBittorrent.rejection_hint()
     )]
     ApiKeyRejected,
 

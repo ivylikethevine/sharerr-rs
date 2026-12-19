@@ -34,7 +34,11 @@ async fn mount_tags(server: &MockServer, prefix: &str) {
 
 /// Everything `kind` discovers under the `sharerr` tag on `server`.
 async fn discover(kind: MediaSource, server: &MockServer) -> Vec<Discovered> {
-    client(kind, server).discover("sharerr").await.unwrap()
+    client(kind, server)
+        .discover_with_audience("sharerr")
+        .await
+        .unwrap()
+        .items
 }
 
 /// The one discovered item backed by file `id`.
@@ -1497,7 +1501,7 @@ async fn a_failed_per_entity_lookup_fails_the_discovery() {
         .await;
 
     let err = client(MediaSource::Sonarr, &server)
-        .discover("sharerr")
+        .discover_with_audience("sharerr")
         .await
         .unwrap_err();
     assert!(err.to_string().contains("episode"), "{err}");

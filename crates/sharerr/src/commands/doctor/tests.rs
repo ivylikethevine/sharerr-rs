@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::result_large_err)]
 
-use sharerr_core::config::{LibraryKind, TorrentBackend};
+use sharerr_core::config::{ClientCredential, LibraryKind, TorrentBackend};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -17,16 +17,14 @@ use crate::test_support::vault_in;
 
 // ----------------------------------------------------------------- helpers
 
-/// A torrent-client config with just the vault keys under test — the URL
+/// A torrent-client config with just the vault key under test — the URL
 /// and the rest are defaults `check_torrent_credential` never reads.
 fn client(
-    primary_credential: Option<&'static str>,
-    fallback_credential: Option<&'static str>,
+    credential: sharerr_core::config::ClientCredential,
 ) -> sharerr_core::config::TorrentClientConfig<'static> {
     static CONFIG: std::sync::LazyLock<Config> = std::sync::LazyLock::new(Config::default);
     let mut client = CONFIG.torrent_client();
-    client.primary_credential = primary_credential;
-    client.fallback_credential = fallback_credential;
+    client.credential = credential;
     client
 }
 
@@ -46,6 +44,43 @@ fn sonarr_vault(dir: &tempfile::TempDir) -> Vault {
         .put(secret_keys::SONARR_API_KEY, &SecretString::from("k"))
         .unwrap();
     vault
+}
+
+/// Probe `kind` the way [`checks::snapshot`] does, then [`report_arr`] it.
+async fn check_arr(
+    kind: MediaSource,
+    service: &ServiceConfig,
+    config: &Config,
+    vault: Option<&Vault>,
+    fix: bool,
+    report: &mut Report,
+) -> Vec<Discovered> {
+    let outcome = match secret_keys::credential_for(kind) {
+        Some(key) => {
+            checks::check_arr(
+                kind,
+                Some(&service.url),
+                vault_credential(vault, key),
+                &config.tag,
+            )
+            .await
+        }
+        None => ArrOutcome::NotConfigured,
+    };
+    report_arr(kind, service, config, outcome, vault, fix, report).await
+}
+
+/// Scan `library`, then [`report_library`] it.
+fn check_library(
+    library: &sharerr_core::config::LibraryConfig,
+    report: &mut Report,
+) -> Vec<Discovered> {
+    report_library(library, checks::check_library(library), report)
+}
+
+/// Resolve `discovered`, then [`report_paths`] it.
+fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) {
+    report_paths(config, &checks::check_paths(config, discovered), report);
 }
 
 /// [`check_arr`] for Sonarr at `server_url`, on a default config.
@@ -102,10 +137,10 @@ async fn qbit_answering(server: &MockServer, route: &str, response: ResponseTemp
         .await;
 }
 
-/// [`check_qbit`] with the credential `vault` holds for `config`'s backend.
+/// [`check_client`] with the credential `vault` holds for `config`'s backend.
 async fn qbit_check(config: &Config, vault: &Vault, fix: bool) -> Report {
     let mut report = Report::default();
-    check_qbit(config, stored_credential(config, vault), fix, &mut report).await;
+    check_client(config, stored_credential(config, vault), fix, &mut report).await;
     report
 }
 
@@ -236,17 +271,18 @@ fn fix_hint_names_both_the_web_ui_and_the_cli() {
 }
 
 #[test]
-fn fail_missing_and_fail_unreadable_both_count_as_failures() {
+fn fail_missing_counts_as_a_failure() {
     let mut report = Report::default();
     fail_missing(&mut report, "sonarr.api_key");
     assert_eq!(report.failures, 1);
+}
 
-    fail_unreadable(
-        &mut report,
-        "sonarr.api_key",
-        std::io::Error::other("decryption failed"),
-    );
-    assert_eq!(report.failures, 2);
+/// With no vault there is nothing to read, and the reason says so rather
+/// than calling the key missing.
+#[test]
+fn a_secret_without_a_vault_is_skipped_not_missing() {
+    let reason = vault_credential(None, secret_keys::SONARR_API_KEY).unwrap_err();
+    assert!(reason.starts_with("skipped:"), "{reason}");
 }
 
 // ------------------------------------------------------------ check_vault
@@ -278,7 +314,8 @@ fn check_vault_opens_a_real_vault_and_reports_each_configured_key() {
             .unwrap();
 
         let mut report = Report::default();
-        let (opened, _credential) = check_vault(&config, &mut report);
+        let (opened, _credential) =
+            check_vault(&config, crate::secrets::open_vault(&config), &mut report);
 
         assert!(opened.is_some(), "the vault must open");
         // One failure, not two: qBittorrent's key was never seeded (its
@@ -329,7 +366,7 @@ fn credential_reports_a_missing_key_and_a_closed_vault_each_exactly_once() {
 // ------------------------------------------------- check_torrent_credential
 
 #[test]
-fn an_api_key_takes_precedence_over_a_configured_password() {
+fn a_stored_api_key_resolves_to_an_api_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = vault_in(&dir);
     vault
@@ -339,7 +376,7 @@ fn an_api_key_takes_precedence_over_a_configured_password() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(Some("qbittorrent.api_key"), Some("qbittorrent.password")),
+        &client(ClientCredential::Bearer("qbittorrent.api_key")),
         &mut report,
     );
 
@@ -352,7 +389,7 @@ fn an_api_key_takes_precedence_over_a_configured_password() {
 }
 
 #[test]
-fn a_missing_api_key_falls_back_to_a_present_password() {
+fn a_stored_password_resolves_to_a_password() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = vault_in(&dir);
     vault
@@ -362,7 +399,7 @@ fn a_missing_api_key_falls_back_to_a_present_password() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(None, Some("transmission.password")),
+        &client(ClientCredential::SignIn("transmission.password")),
         &mut report,
     );
 
@@ -374,14 +411,14 @@ fn a_missing_api_key_falls_back_to_a_present_password() {
 }
 
 #[test]
-fn neither_credential_present_is_reported_as_the_password_missing() {
+fn a_missing_password_is_reported_missing() {
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_in(&dir);
     let mut report = Report::default();
 
     let credential = check_torrent_credential(
         &vault,
-        &client(None, Some("transmission.password")),
+        &client(ClientCredential::SignIn("transmission.password")),
         &mut report,
     );
 
@@ -390,14 +427,14 @@ fn neither_credential_present_is_reported_as_the_password_missing() {
 }
 
 #[test]
-fn a_backend_with_only_an_api_key_concept_reports_that_key_missing() {
+fn a_missing_api_key_is_reported_missing() {
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_in(&dir);
     let mut report = Report::default();
 
     let credential = check_torrent_credential(
         &vault,
-        &client(Some("qbittorrent.api_key"), None),
+        &client(ClientCredential::Bearer("qbittorrent.api_key")),
         &mut report,
     );
 
@@ -594,9 +631,25 @@ async fn check_database_opens_a_fresh_store_and_counts_its_items() {
     };
     let mut report = Report::default();
 
-    check_database(&config, &mut report).await;
+    check_database(&config, None, &mut report).await;
 
     assert_eq!(report.failures, 0);
+}
+
+/// A running instance's report reads the store it serves rather than
+/// opening a second pool, and says so when that store would not open.
+#[tokio::test]
+async fn check_database_reads_the_served_store() {
+    let config = Config::default();
+
+    let mut report = Report::default();
+    let store = Store::open_in_memory().await.unwrap();
+    check_database(&config, Some(Ok(store)), &mut report).await;
+    assert_eq!(report.failures, 0);
+
+    let mut report = Report::default();
+    check_database(&config, Some(Err("disk full".to_owned())), &mut report).await;
+    assert_eq!(report.failures, 1);
 }
 
 // ---------------------------------------------------------------- check_arr
@@ -1423,7 +1476,7 @@ fn a_library_with_an_unclassifiable_file_warns_about_the_skip() {
 #[tokio::test]
 async fn check_qbit_without_a_resolved_credential_records_a_skip() {
     let mut report = Report::default();
-    check_qbit(&Config::default(), None, false, &mut report).await;
+    check_client(&Config::default(), None, false, &mut report).await;
     assert_eq!(report.failures, 1);
 }
 
@@ -1542,7 +1595,7 @@ async fn check_database_fails_when_the_database_path_cannot_be_opened() {
     };
     let mut report = Report::default();
 
-    check_database(&config, &mut report).await;
+    check_database(&config, None, &mut report).await;
 
     assert_eq!(report.failures, 1);
 }
@@ -1575,7 +1628,8 @@ fn check_vault_reports_a_missing_key_for_a_configured_source() {
         };
         let mut report = Report::default();
 
-        let (vault, credential) = check_vault(&config, &mut report);
+        let (vault, credential) =
+            check_vault(&config, crate::secrets::open_vault(&config), &mut report);
 
         assert!(vault.is_some(), "the vault itself opened");
         assert!(credential.is_none(), "no qBittorrent key either");

@@ -282,9 +282,8 @@ pub struct ItemDetailPage {
     pub can_rebuild: bool,
     pub can_unshare: bool,
 
-    /// A flash message from the action just taken, and whether it reads as
-    /// a failure — same one-shot, redirect-then-render convention every
-    /// other mutating page on this app uses.
-    pub message: Option<String>,
-    pub message_failed: bool,
+    /// The action just taken's outcome, carried back through the redirect,
+    /// as on [`ItemsPage`].
+    pub error: Option<String>,
+    pub ok: Option<String>,
 }

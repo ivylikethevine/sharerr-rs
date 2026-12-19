@@ -27,13 +27,12 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use base64::Engine as _;
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sharerr_client::{
-    AddRequest, ClientError, ClientKind, Result, SeedingLimits, SessionSlot, TorrentClient,
-    TorrentFileEntry, TorrentSummary, http_client, rpc_endpoint,
+    AddRequest, ClientError, ClientKind, Result, RpcConnection, SeedingLimits, SessionSlot,
+    TorrentClient, TorrentFileEntry, TorrentSummary, rpc_endpoint,
 };
 use url::Url;
 
@@ -55,22 +54,28 @@ const UNKNOWN_METHOD: i64 = 2;
 /// A Deluge Web client. Holds the session cookie, so signing in is paid once
 /// rather than on every call.
 pub struct DelugeClient {
-    http: reqwest::Client,
-    endpoint: Url,
+    connection: RpcConnection,
     password: SecretString,
     session: SessionSlot,
+    /// Labels this client has seen exist, so an add does not ask `label.add`
+    /// again for one it already made. A label deleted in Deluge since is
+    /// recreated by the next client a syncer rebuild makes.
+    labels: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl std::fmt::Debug for DelugeClient {
     /// Hand-written so the password cannot reach a log through a derived `Debug`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        sharerr_client::debug_redacted(
-            f,
-            "DelugeClient",
-            &[("endpoint", &self.endpoint.as_str() as &dyn std::fmt::Debug)],
-            &["password"],
-        )
+        self.connection.debug_as(f, "DelugeClient")
     }
+}
+
+/// One call's body, borrowing its params rather than copying them.
+#[derive(Serialize)]
+struct Call<'a> {
+    method: &'a str,
+    params: &'a Value,
+    id: u8,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,25 +99,26 @@ impl DelugeClient {
     /// `http://host:8112`, with any reverse-proxy subpath preserved.
     pub fn new(base: &Url, password: SecretString) -> Result<Self> {
         Ok(Self {
-            http: http_client()?,
-            endpoint: rpc_endpoint(base, RPC_PATH)?,
+            connection: RpcConnection::without_auth(KIND, rpc_endpoint(base, RPC_PATH)?)?,
             password,
             session: SessionSlot::default(),
+            labels: std::sync::Mutex::default(),
         })
     }
 
     /// One round trip, keeping any session cookie the answer carries.
     async fn post(&self, method: &str, params: &Value) -> Result<Reply> {
-        let body = json!({ "method": method, "params": params, "id": 1 });
-        let mut request = self.http.post(self.endpoint.clone()).json(&body);
+        let body = Call {
+            method,
+            params,
+            id: 1,
+        };
+        let mut request = self.connection.post().json(&body);
         if let Some(session) = self.session.get() {
             request = request.header(reqwest::header::COOKIE, session);
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|e| sharerr_client::unreachable(KIND, self.endpoint.as_str(), &e))?;
+        let response = self.connection.send(request).await?;
         sharerr_client::check_status(KIND, response.status(), method)?;
 
         let cookie = response
@@ -194,23 +200,43 @@ impl DelugeClient {
         decode(call, self.rpc(call, json!([hash, keys])).await?)
     }
 
-    /// Apply a torrent's label, creating it first if this is its first use. Never
-    /// fails the add: see the module docs.
     async fn write_trackers(&self, hash: &str, trackers: Vec<Value>) -> Result<()> {
         self.rpc("core.set_torrent_trackers", json!([hash, trackers]))
             .await
             .map(|_| ())
     }
 
+    /// Apply a torrent's label, creating it first if this client has not seen
+    /// it exist yet. Never fails the add: see the module docs.
     async fn apply_label(&self, hash: &str, label: &str) {
         // Deluge folds labels to lowercase on both calls; doing it here keeps
         // what gets logged the same as what it stored.
         let label = label.to_ascii_lowercase();
         // `call`, not `rpc`: the add just succeeded, so "Unknown method" here means
-        // the plugin is off rather than the session gone.
-        let applied = match self.call("label.add", json!([label])).await {
-            Err(err) if !err.to_string().contains("already exists") => Err(err),
-            _ => self.call("label.set_torrent", json!([hash, label])).await,
+        // the plugin is off rather than the session gone. Deluge answers an
+        // existing label with the generic error code, so only its text tells.
+        let known = self
+            .labels
+            .lock()
+            .is_ok_and(|labels| labels.contains(&label));
+        let created = if known {
+            Ok(())
+        } else {
+            match self.call("label.add", json!([label])).await {
+                Err(err) if !err.to_string().contains("already exists") => Err(err),
+                _ => Ok(()),
+            }
+        };
+        let applied = match created {
+            Ok(()) => {
+                if let Ok(mut labels) = self.labels.lock() {
+                    labels.insert(label.clone());
+                }
+                self.call("label.set_torrent", json!([hash, label]))
+                    .await
+                    .map(drop)
+            }
+            Err(err) => Err(err),
         };
         if let Err(err) = applied {
             tracing::warn!(
@@ -253,11 +279,10 @@ fn limit_options(limits: &SeedingLimits) -> Map<String, Value> {
 }
 
 /// The status fields [`TorrentClient::list`] asks for.
-const LIST_KEYS: [&str; 8] = [
+const LIST_KEYS: [&str; 7] = [
     "name",
     "save_path",
     "state",
-    "label",
     "ratio",
     "stop_at_ratio",
     "stop_ratio",
@@ -269,9 +294,6 @@ struct ListedTorrent {
     name: String,
     save_path: String,
     state: String,
-    /// Absent, not empty, with the Label plugin off.
-    #[serde(default)]
-    label: String,
     /// `-1` until the torrent has data to compute one against.
     #[serde(default)]
     ratio: f64,
@@ -301,8 +323,6 @@ impl ListedTorrent {
             hash: hash.to_ascii_lowercase(),
             save_path: self.save_path,
             content_path,
-            category: self.label.clone(),
-            tags: sharerr_client::single_tag(self.label),
             is_seeding: self.state == "Seeding",
             is_stopped: self.state == "Paused",
             ratio: (self.ratio >= 0.0).then_some(self.ratio),
@@ -360,16 +380,12 @@ impl TorrentClient for DelugeClient {
         Ok(version.as_str().unwrap_or("unknown").to_owned())
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
         let call = "core.get_torrents_status";
         let listed: BTreeMap<String, ListedTorrent> =
             decode(call, self.rpc(call, json!([{}, LIST_KEYS])).await?)?;
-
-        // Applied here: the server-side filter is the Label plugin's, which may
-        // be off, and Deluge has folded the label to lowercase.
         Ok(listed
             .into_iter()
-            .filter(|(_, torrent)| category.is_none_or(|c| torrent.label.eq_ignore_ascii_case(c)))
             .map(|(hash, torrent)| torrent.into_summary(&hash))
             .collect())
     }
@@ -393,10 +409,10 @@ impl TorrentClient for DelugeClient {
         let mut options = limit_options(&request.limits);
         options.insert("download_location".to_owned(), json!(request.save_path));
         options.insert("move_completed".to_owned(), json!(false));
-        options.insert("add_paused".to_owned(), json!(request.stopped));
+        options.insert("add_paused".to_owned(), json!(false));
         options.insert("seed_mode".to_owned(), json!(request.skip_checking));
 
-        let metainfo = base64::engine::general_purpose::STANDARD.encode(request.data);
+        let metainfo = sharerr_client::base64(request.data);
         let added = self
             .rpc(
                 "core.add_torrent_file",
@@ -461,12 +477,11 @@ impl TorrentClient for DelugeClient {
         self.write_trackers(hash, trackers).await
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
         let options = limit_options(limits);
-        self.rpc("core.set_torrent_options", json!([[hash], options]))
-            .await?;
-        tracing::info!(hash, ?limits, "applied the configured seeding limits");
-        Ok(())
+        self.rpc("core.set_torrent_options", json!([hashes, options]))
+            .await
+            .map(drop)
     }
 }
 
@@ -475,6 +490,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use base64::Engine as _;
     use sharerr_testkit::mock::urls;
     use std::sync::LazyLock;
     use wiremock::matchers::{body_partial_json, header, method};
@@ -714,8 +730,7 @@ mod tests {
         let request = AddRequest::new(b"x", "abc123", "x.torrent", "/downloads")
             .upload_limit_kib(512)
             .ratio_limit(2.5)
-            .skip_checking(true)
-            .stopped(true);
+            .skip_checking(true);
         client(&server).add(&request).await.unwrap();
 
         let options = calls(&server, "core.add_torrent_file").await[0][2].clone();
@@ -723,7 +738,6 @@ mod tests {
         assert_eq!(options["stop_at_ratio"], true);
         assert_eq!(options["stop_ratio"], 2.5);
         assert_eq!(options["seed_mode"], true);
-        assert_eq!(options["add_paused"], true);
     }
 
     /// A torrent Deluge already had is what sharerr wanted, but the goal in the
@@ -778,6 +792,24 @@ mod tests {
         );
     }
 
+    /// A label this client made once is not asked for again.
+    #[tokio::test]
+    async fn a_label_is_created_once_per_client() {
+        let server = MockServer::start().await;
+        answer(&server, "core.add_torrent_file", ok(json!("abc123"))).await;
+        answer(&server, "label.add", ok(Value::Null)).await;
+        answer(&server, "label.set_torrent", ok(Value::Null)).await;
+
+        let deluge = client(&server);
+        for hash in ["aa", "bb"] {
+            let request = AddRequest::new(b"x", hash, "x.torrent", "/d").category("sharerr");
+            deluge.add(&request).await.unwrap();
+        }
+
+        assert_eq!(calls(&server, "label.add").await.len(), 1);
+        assert_eq!(calls(&server, "label.set_torrent").await.len(), 2);
+    }
+
     /// The Label plugin is off by default, and the torrent seeds regardless.
     #[tokio::test]
     async fn a_missing_label_plugin_does_not_fail_the_add() {
@@ -814,7 +846,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 3);
 
         let a = &all[0];
@@ -824,8 +856,6 @@ mod tests {
         assert_eq!(a.ratio, Some(1.5));
         assert_eq!(a.ratio_limit, Some(2.0));
         assert_eq!(a.upload_limit_kib, Some(512));
-        assert_eq!(a.tags, vec!["sharerr"]);
-        assert_eq!(a.category, "sharerr");
 
         let b = &all[1];
         assert!(b.is_stopped && !b.is_seeding);
@@ -835,28 +865,8 @@ mod tests {
             "a limit not switched on is not in force"
         );
         assert_eq!(b.upload_limit_kib, None, "-1 is no cap");
-        assert!(b.tags.is_empty(), "no Label plugin, no label");
 
         assert!(!all[2].is_seeding && !all[2].is_stopped);
-    }
-
-    #[tokio::test]
-    async fn a_category_filter_is_applied_here_and_ignores_case() {
-        let server = MockServer::start().await;
-        answer(
-            &server,
-            "core.get_torrents_status",
-            ok(json!({
-                "aa": { "name": "a", "save_path": "/d", "state": "Seeding", "label": "sharerr" },
-                "bb": { "name": "b", "save_path": "/d", "state": "Seeding", "label": "other" },
-                "cc": { "name": "c", "save_path": "/d", "state": "Seeding" }
-            })),
-        )
-        .await;
-
-        let filtered = client(&server).list(Some("Sharerr")).await.unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].hash, "aa");
     }
 
     /// A renamed field must be an error: an empty hash or path would make
@@ -871,7 +881,7 @@ mod tests {
         )
         .await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(matches!(err, ClientError::Malformed { .. }), "{err:?}");
         assert!(
             err.to_string().contains("core.get_torrents_status"),
@@ -1024,7 +1034,11 @@ mod tests {
     fn a_subpath_base_url_keeps_its_prefix() {
         let base = Url::parse("http://box.lan/deluge").unwrap();
         let client = DelugeClient::new(&base, SecretString::from(password())).unwrap();
-        assert_eq!(client.endpoint.as_str(), "http://box.lan/deluge/json");
+        let rendered = format!("{client:?}");
+        assert!(
+            rendered.contains("\"http://box.lan/deluge/json\""),
+            "{rendered}"
+        );
     }
 
     #[test]

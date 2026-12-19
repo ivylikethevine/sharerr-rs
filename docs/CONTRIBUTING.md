@@ -106,16 +106,10 @@ genuinely does not apply, say why rather than leaving the box unchecked.
 
 ## Testing tiers
 
-**Tier 1** is the default `cargo test` and is hermetic: no network, no
-containers, no database. **Tier 2** is `./scripts/run_docker_tests.sh`,
-behind the `e2e` feature and `#[ignore]`; it drives a real *arr +
-torrent-client stack and proves the one thing mocks cannot, that a real sync
-leaves every media file's inode, mtime, and length untouched. **Tier 3** is
-the mesh stack, same feature and gate. `ci.yml` compiles tiers 2 and 3 on
-every PR but never runs them; `integration.yml` runs them on a weekly
-schedule, advisory only. Never add `--include-ignored` to a `ci.yml`
-command. [`docs/TESTING.md`](TESTING.md) has every flag, stack, fixture, and
-the coverage floor.
+The default `cargo test` is tier 1 and hermetic; tiers 2 and 3 drive real
+compose stacks and run weekly in CI, advisory. [`docs/TESTING.md`](TESTING.md)
+has the three tiers, every flag and stack, the fixtures, and the coverage
+floor. Never add `--include-ignored` to a `ci.yml` command.
 
 ## MSRV
 
@@ -124,9 +118,9 @@ the coverage floor.
 `Cargo.toml` rather than written into the workflow. Locally,
 `docker build -f docker/Dockerfile .` is the equivalent check, because the
 Dockerfile pins the same toolchain and a local toolchain is invariably newer
-and will not catch a breach on its own. Two breaches have shipped unnoticed
-this way (`str::split_at_checked` in a const context, then let-chains), so
-build the image before claiming the MSRV holds.
+and will not catch a breach on its own (a newer `std` API, or a language
+feature such as let-chains), so build the image before claiming the MSRV
+holds.
 
 ## What CI runs
 
@@ -216,14 +210,10 @@ Every job in every workflow starts with `step-security/harden-runner`, in
 `.github/scripts/lint_workflows.sh` (rule 6) fails a job that does not start
 with it.
 
-`./scripts/run_codeql.sh` runs CodeQL's analysis entirely locally, worth
-doing before pushing anything that touches crypto, secret handling, or a
-workflow file. A full-tree run shows findings a PR's diff-scoped check never
-will; read a "cleartext logging" or "hard-coded cryptographic value" finding
-with that in mind, since most are test literals or redaction-proving `Debug`
-prints. There is no in-source suppression: a finding is either fixed or
-dismissed in the Security tab with a recorded reason (see
-[`docs/CODEQL.md`](CODEQL.md) for the record).
+`./scripts/run_codeql.sh` runs CodeQL's analysis locally; run it before
+pushing anything that touches crypto, secret handling, or a workflow file.
+How a finding is fixed or dismissed is in
+[`docs/CODEQL.md`](CODEQL.md#how-a-finding-is-handled).
 
 ## Working on the docs
 
@@ -299,8 +289,8 @@ sentences a user would care about, or `none`. It is optional:
 `release-note.yml`'s `release note (pr body)` check warns on a PR with no
 section or an empty one but stays green, and re-runs when the description is
 edited, so fixing it re-runs nothing else. A PR without one is left out of
-the release page's "What changed". The release workflow collects those sections into the GitHub Release
-body (see [`RELEASING.md`](RELEASING.md#the-github-release)). A `dev` →
+the release page's "What changed"
+([`RELEASING.md`](RELEASING.md#the-github-release)). A `dev` →
 `main` PR is checked the same way, since those are the PRs a release reads:
 its note aggregates the notes of the PRs that went into `dev`. Dependabot's
 PRs are exempt.

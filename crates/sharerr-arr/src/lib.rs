@@ -11,7 +11,7 @@
 //!
 //! let url = "http://localhost:8989".parse().expect("literal url");
 //! let client = sharerr_arr::ArrClient::new(MediaSource::Sonarr, &url, SecretString::from("key"))?;
-//! for item in client.discover("sharerr").await? {
+//! for item in client.discover_with_audience("sharerr").await?.items {
 //!     println!("{} -> {}", item.spec, item.arr_path.display());
 //! }
 //! # Ok(())
@@ -37,6 +37,9 @@ mod sonarr;
 pub(crate) const DISCOVERY_CONCURRENCY: usize = 8;
 
 use futures::stream::{self, StreamExt, TryStreamExt};
+
+/// What a walk found: each tagged entity's tags, once, with the files under it.
+pub(crate) type Walked = Vec<(Vec<i64>, Vec<Discovered>)>;
 
 /// An *arr entity at the level the sharerr tag is applied — a series, movie,
 /// artist, or author.

@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use axum::Extension;
 use axum::extract::{ConnectInfo, Form, State};
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::middleware::Next;
@@ -378,6 +379,12 @@ pub async fn current_user(state: &WebState, jar: &CookieJar) -> Option<String> {
     state.sessions.touch(&token).await
 }
 
+/// Who [`require_auth`] let in, handed to the handlers behind it: the
+/// session's user, or `None` for a request a trusted forward-auth proxy
+/// vouched for, which has no sharerr password.
+#[derive(Debug, Clone)]
+pub struct SignedIn(pub Option<String>);
+
 /// Gate for every page that is not `/login`, `/setup`, `/assets/*`, `/health`, or
 /// `/ready`.
 ///
@@ -389,10 +396,11 @@ pub async fn current_user(state: &WebState, jar: &CookieJar) -> Option<String> {
 pub async fn require_auth(
     State(state): State<WebState>,
     jar: CookieJar,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if current_user(&state, &jar).await.is_some() {
+    if let Some(username) = current_user(&state, &jar).await {
+        request.extensions_mut().insert(SignedIn(Some(username)));
         return next.run(request).await;
     }
 
@@ -403,6 +411,7 @@ pub async fn require_auth(
     let peer = connection_address(request.extensions());
     if let Some(username) = vouched_user(&server, peer, request.headers()) {
         tracing::debug!(%username, "signed in by the forward-auth proxy");
+        request.extensions_mut().insert(SignedIn(None));
         return next.run(request).await;
     }
 
@@ -490,8 +499,8 @@ pub async fn setup_submit(
     match store.create_user(&form.username, &password).await {
         Ok(_) => {}
         // Both of these are the user's mistake and safe to show verbatim.
-        Err(StoreError::InvalidUser(message)) => return reject(message),
-        Err(StoreError::UserExists { .. }) => return Redirect::to("/login").into_response(),
+        Err(StoreError::InvalidInput(message)) => return reject(message),
+        Err(StoreError::NameTaken { .. }) => return Redirect::to("/login").into_response(),
         Err(StoreError::TooBusy) => return too_busy(),
         Err(err) => return internal(&format!("creating the account: {err}")),
     }
@@ -524,8 +533,7 @@ pub async fn login_submit(
 ) -> Response {
     let store = ok_or_return!(state.store_or_503().await);
 
-    let password = SecretString::from(form.password);
-    match store.verify_password(&form.username, &password).await {
+    match password_ok(&store, &form.username, form.password).await {
         Ok(true) => match store.totp_secret(&form.username).await {
             Ok(None) => sign_in(&state, jar, &headers, &form.username, "/").await,
             Ok(Some(_)) => super::two_factor::begin(&state, jar, &headers, &form.username).await,
@@ -545,8 +553,7 @@ pub async fn login_submit(
             )
                 .into_response()
         }
-        Err(StoreError::TooBusy) => too_busy(),
-        Err(err) => internal(&format!("checking the password: {err}")),
+        Err(response) => *response,
     }
 }
 
@@ -592,10 +599,11 @@ pub struct ChangePasswordForm {
 /// permanent ownership of the account.
 pub async fn change_password(
     State(state): State<WebState>,
+    Extension(SignedIn(user)): Extension<SignedIn>,
     jar: CookieJar,
     Form(form): Form<ChangePasswordForm>,
 ) -> Response {
-    let Some(username) = current_user(&state, &jar).await else {
+    let Some(username) = user else {
         // Past the guard without a session: a forward-auth proxy let this
         // request in, and the proxy's user has no sharerr password to check.
         // `/login` is where to get a session that has one.
@@ -630,7 +638,7 @@ pub async fn change_password(
         // The account vanished between the two queries, which means someone is
         // editing the database underneath us.
         Ok(false) => return settings_error(&state, "That account no longer exists.").await,
-        Err(StoreError::InvalidUser(message)) => return settings_error(&state, message).await,
+        Err(StoreError::InvalidInput(message)) => return settings_error(&state, message).await,
         Err(StoreError::TooBusy) => return too_busy(),
         Err(err) => return internal(&format!("changing the password: {err}")),
     }

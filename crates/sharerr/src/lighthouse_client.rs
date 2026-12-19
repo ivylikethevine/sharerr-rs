@@ -181,11 +181,16 @@ async fn run(state: &Arc<ServeState>, http: &reqwest::Client) {
     let Ok(store) = state.store().await else {
         return;
     };
-    let Ok(vault) = state.open_vault().await else {
-        return;
-    };
     let Ok(peers) = store.active_peers().await else {
         return;
+    };
+    // Opened only for a pass with a quiet friend to look up, which most are
+    // not: each open pays the Argon2 derivation.
+    let (now, quiet_after) = (now_epoch(), sharerr_core::saturating_i64(quiet_secs));
+    let vault = if peers.iter().any(|p| is_quiet(p, now, quiet_after)) {
+        state.open_vault().await.ok()
+    } else {
+        None
     };
 
     let own = gossip::self_record(state).await;
@@ -195,7 +200,15 @@ async fn run(state: &Arc<ServeState>, http: &reqwest::Client) {
     // them together rather than one after the other.
     tokio::join!(
         report(http, &urls, &peers, own.as_ref(), &status),
-        lookup_quiet(http, &urls, &peers, &vault, &store, quiet_secs, &status)
+        lookup_quiet(
+            http,
+            &urls,
+            &peers,
+            vault.as_ref(),
+            &store,
+            quiet_secs,
+            &status
+        )
     );
     // Stamped after both halves finish, so "last pass" means a completed one
     // rather than one that started and is still in flight.
@@ -254,7 +267,8 @@ async fn report_one(
     record: &LighthouseRecord,
     tracked: &LighthouseStatus,
 ) {
-    let endpoint = join_path(base, &format!("/lighthouse/v1/report/{key_hash}"));
+    let route = sharerr_lighthouse::route_for(sharerr_lighthouse::REPORT_PATH, key_hash);
+    let endpoint = join_path(base, &route);
     let response = match http.post(&endpoint).json(record).send().await {
         Ok(response) => response,
         Err(err) => {
@@ -290,12 +304,13 @@ async fn report_one(
 
 /// Query every configured lighthouse for every friend who has gone quiet and
 /// whose identity we already know — see the module docs for why a known
-/// pubkey is a prerequisite, not an optimisation.
+/// pubkey is a prerequisite, not an optimisation. `vault` is `None` when it
+/// would not open, which leaves nothing to look anyone up with.
 async fn lookup_quiet(
     http: &reqwest::Client,
     urls: &[Url],
     peers: &[Peer],
-    vault: &Vault,
+    vault: Option<&Vault>,
     store: &Store,
     quiet_secs: u64,
     status: &LighthouseStatus,
@@ -311,6 +326,9 @@ async fn lookup_quiet(
     // "friends this pass had reason to look up" — zero being the healthy case,
     // not a sign the poller did nothing.
     status.record_lookups(quiet.len()).await;
+    let Some(vault) = vault else {
+        return;
+    };
 
     let lookups = quiet
         .into_iter()
@@ -376,7 +394,8 @@ async fn lookup_one(
     key_hash: &str,
     expected_pubkey: &str,
 ) -> Result<Option<LighthouseRecord>, String> {
-    let endpoint = join_path(base, &format!("/lighthouse/v1/lookup/{key_hash}"));
+    let route = sharerr_lighthouse::route_for(sharerr_lighthouse::LOOKUP_PATH, key_hash);
+    let endpoint = join_path(base, &route);
     let response = http
         .get(&endpoint)
         .send()
@@ -387,7 +406,7 @@ async fn lookup_one(
     }
     let record: LighthouseRecord = response.json().await.map_err(|e| format!("body: {e}"))?;
 
-    if record.pubkey != expected_pubkey || sharerr_lighthouse::verify(&record).is_err() {
+    if sharerr_lighthouse::admit_as(&record, expected_pubkey, now_epoch()).is_err() {
         // Either a fabricated decoy (never verifies) or a lighthouse that
         // somehow answered for the wrong identity — both are ignored rather
         // than distinguished.
@@ -416,7 +435,7 @@ mod tests {
 
     use std::net::SocketAddr;
 
-    use ed25519_dalek::{Signer, SigningKey};
+    use ed25519_dalek::SigningKey;
     use secrecy::SecretString;
     use sharerr_lighthouse::RecordEndpoint as LighthouseRecordEndpoint;
     use sharerr_store::PeerScope;
@@ -548,25 +567,15 @@ mod tests {
         assert!(is_quiet(&peer, now, threshold));
     }
 
-    /// Sign a record via `sharerr_lighthouse::signable_bytes` directly —
-    /// the same construction the lighthouse itself verifies against, since
-    /// `gossip`'s signing goes through the identical, now-shared function.
+    /// A record signed by test identity `seed`, as gossip signs one.
     fn signed_lighthouse_record(seed: u8, addr: &str, signed_at: i64) -> LighthouseRecord {
         let signing = SigningKey::from_bytes(&test_key_bytes(seed));
-        let pubkey = hex::encode(signing.verifying_key().to_bytes());
         let endpoints = vec![LighthouseRecordEndpoint {
             kind: "tracker".to_owned(),
             addr: addr.to_owned(),
             observed_at: signed_at,
         }];
-        let bytes = sharerr_lighthouse::signable_bytes(&pubkey, &endpoints, signed_at).unwrap();
-        let signature = hex::encode(signing.sign(&bytes).to_bytes());
-        LighthouseRecord {
-            pubkey,
-            endpoints,
-            signed_at,
-            signature,
-        }
+        sharerr_lighthouse::sign(&signing, endpoints, signed_at).unwrap()
     }
 
     /// Start a real lighthouse on a loopback port, returning its state (for
@@ -714,7 +723,7 @@ mod tests {
             &http,
             &[url],
             &peers,
-            &vault,
+            Some(&vault),
             &store,
             3600,
             &LighthouseStatus::default(),
@@ -758,7 +767,7 @@ mod tests {
             &http,
             &[url],
             &peers,
-            &vault,
+            Some(&vault),
             &store,
             3600,
             &LighthouseStatus::default(),
@@ -805,7 +814,7 @@ mod tests {
             &http,
             &[url],
             &peers,
-            &vault,
+            Some(&vault),
             &store,
             3600,
             &LighthouseStatus::default(),
@@ -1010,7 +1019,7 @@ mod tests {
             &http,
             &[nothing_listening, answered_500],
             &peers,
-            &vault,
+            Some(&vault),
             &store,
             3600,
             &status,

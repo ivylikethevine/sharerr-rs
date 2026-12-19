@@ -79,6 +79,8 @@ pub struct BuiltTorrent {
     pub info_hash_v2: Option<String>,
     /// The bencoded `.torrent`, ready to hand to a client.
     pub data: Vec<u8>,
+    /// `data` parsed, so a caller reads its fields without decoding it again.
+    pub torrent: Torrent,
     pub size: u64,
 }
 
@@ -255,19 +257,15 @@ fn finish(
         extra.insert(b"comment".to_vec(), Value::string(&comment));
     }
 
-    let torrent = Torrent {
-        announce: Some(announce.primary().to_string()),
-        // An announce *list* only when there is genuinely more than one
-        // endpoint: BEP 12 clients ignore `announce` the moment the list
-        // exists, so a one-entry list would only add bytes and change
-        // nothing.
-        announce_list: announce.tier_list(),
+    let mut torrent = Torrent {
+        announce: None,
+        announce_list: None,
         info,
         extra,
     };
+    torrent.set_announce(announce);
 
-    let info_hash = torrent.info_hash();
-    let info_hash_v2 = torrent.info_hash_v2();
+    let (info_hash, info_hash_v2) = torrent.info_hashes();
     let data = torrent.encode();
 
     tracing::debug!(
@@ -283,6 +281,7 @@ fn finish(
         info_hash,
         info_hash_v2,
         data,
+        torrent,
         size,
     }
 }
@@ -347,11 +346,24 @@ fn hash_pieces_hybrid(path: &Path, piece_length: u64) -> Result<(Vec<u8>, V2Hash
     let mut piece_hashes: Vec<[u8; 32]> = Vec::new();
     let mut first_piece_leaves: Vec<[u8; 32]> = Vec::new();
     for_each_piece(path, &[], piece_length, |piece| {
-        pieces.extend_from_slice(&Sha1::digest(piece));
-        let leaves: Vec<[u8; 32]> = piece
-            .chunks(V2_BLOCK)
-            .map(|block| Sha256::digest(block).into())
-            .collect();
+        // The v1 and v2 hashes of a piece are independent, so they run on
+        // two cores rather than one after the other.
+        let (sha1, leaves) = std::thread::scope(|scope| {
+            let leaves = scope.spawn(|| {
+                piece
+                    .chunks(V2_BLOCK)
+                    .map(|block| Sha256::digest(block).into())
+                    .collect::<Vec<[u8; 32]>>()
+            });
+            let sha1 = Sha1::digest(piece);
+            (
+                sha1,
+                leaves
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            )
+        });
+        pieces.extend_from_slice(&sha1);
         if piece_hashes.is_empty() {
             first_piece_leaves.clone_from(&leaves);
         }
@@ -465,7 +477,7 @@ fn for_each_piece(
         path: path.to_path_buf(),
         source,
     };
-    let mut stream: Box<dyn Read> = Box::new(std::fs::File::open(path).map_err(io)?);
+    let mut stream: Box<dyn Read + Send> = Box::new(std::fs::File::open(path).map_err(io)?);
     for other in others {
         let file = std::fs::File::open(other).map_err(|source| TorrentError::Build {
             path: other.clone(),
@@ -474,26 +486,49 @@ fn for_each_piece(
         stream = Box::new(stream.chain(file));
     }
     let chunk = usize::try_from(piece_length).unwrap_or(usize::MAX);
-    let mut buf = vec![0u8; chunk];
-    loop {
-        // A piece is `piece_length` bytes except the last, so keep reading
-        // until the buffer is full or the file ends.
-        let mut filled = 0;
-        while filled < chunk {
-            let n = stream.read(&mut buf[filled..]).map_err(io)?;
-            if n == 0 {
+
+    // Reading and hashing overlap: a reader thread fills the next piece while
+    // this one hashes the last, two buffers passing between them. Returning
+    // drops this side's channel ends, which ends the reader before the scope
+    // joins it.
+    std::thread::scope(|scope| {
+        let (full_tx, full_rx) = std::sync::mpsc::sync_channel(1);
+        let (empty_tx, empty_rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        for _ in 0..2 {
+            let _ = empty_tx.send(vec![0u8; chunk]);
+        }
+        scope.spawn(move || {
+            while let Ok(mut buf) = empty_rx.recv() {
+                let read = fill(&mut stream, &mut buf);
+                let last = !matches!(read, Ok(filled) if filled == chunk);
+                if full_tx.send(read.map(|filled| (buf, filled))).is_err() || last {
+                    break;
+                }
+            }
+        });
+        for read in full_rx {
+            let (buf, filled) = read.map_err(io)?;
+            if filled == 0 || !on_piece(&buf[..filled]) || filled < chunk {
                 break;
             }
-            filled += n;
+            let _ = empty_tx.send(buf);
         }
-        if filled == 0 {
+        Ok(())
+    })
+}
+
+/// Read into `buf` until it is full or `stream` ends: a piece is
+/// `piece_length` bytes except the last. How many bytes it holds.
+fn fill(stream: &mut impl Read, buf: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        let n = stream.read(&mut buf[filled..])?;
+        if n == 0 {
             break;
         }
-        if !on_piece(&buf[..filled]) || filled < chunk {
-            break;
-        }
+        filled += n;
     }
-    Ok(())
+    Ok(filled)
 }
 
 /// Choose a piece length for a file of `size` bytes.
@@ -547,10 +582,7 @@ pub fn torrent_file_path(dir: &Path, info_hash: &str) -> PathBuf {
 /// rewritten file, and a friend who re-downloads it gets the live endpoint.
 pub fn rewrite_announce(data: &[u8], announce: &crate::AnnounceSet) -> Result<Vec<u8>> {
     let mut torrent = Torrent::read_from_bytes(data)?;
-
-    torrent.announce = Some(announce.primary().to_string());
-    torrent.announce_list = announce.tier_list();
-
+    torrent.set_announce(announce);
     Ok(torrent.encode())
 }
 
@@ -599,21 +631,24 @@ impl Retargeted {
 /// `sharerr::sync::seed::Seeder::adopt`), and the rewrite itself only happens when the
 /// comparison actually calls for it.
 pub fn retarget_announce(data: &[u8], announce: &crate::AnnounceSet) -> Result<Retargeted> {
-    let mut torrent = Torrent::read_from_bytes(data)?;
+    Ok(retarget(Torrent::read_from_bytes(data)?, announce))
+}
+
+/// [`retarget_announce`] over a `.torrent` already parsed.
+pub fn retarget(mut torrent: Torrent, announce: &crate::AnnounceSet) -> Retargeted {
     let previous = torrent.announce.clone();
     if previous.as_deref() == Some(announce.primary().as_str()) {
-        return Ok(Retargeted::Current { torrent });
+        return Retargeted::Current { torrent };
     }
 
-    torrent.announce = Some(announce.primary().to_string());
-    torrent.announce_list = announce.tier_list();
+    torrent.set_announce(announce);
     let data = torrent.encode();
 
-    Ok(Retargeted::Updated {
+    Retargeted::Updated {
         previous,
         torrent,
         data,
-    })
+    }
 }
 
 /// One human-readable line describing the file, for the torrent's `comment`.

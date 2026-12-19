@@ -25,7 +25,7 @@ use super::templates::{
     AddressCell, ClientCheck, ClientMismatch, Edge, EdgeKind, EdgeStyle, Lane, Node, NodeIcon,
     NodeLine, NodeStatus, SwarmRow, TopologyPage, render,
 };
-use crate::checks::{self, ArrOutcome, DirOutcome, QbitOutcome};
+use crate::checks::{self, ArrOutcome, ClientOutcome, DirOutcome};
 use crate::gluetun::GluetunTarget;
 
 /// A label longer than this is cut with an ellipsis rather than left to blow
@@ -57,12 +57,14 @@ fn node_height(lines: usize) -> i32 {
     NODE_HEAD_H + lines as i32 * NODE_LINE_H + NODE_PAD_BOTTOM
 }
 
+// The colour each kind of box and line is drawn in, for the diagram and its
+// legend alike; `style.css` defines the variables.
 const ACCENT_NEUTRAL: &str = "var(--line-strong)";
 pub(crate) const ACCENT_ARR: &str = "var(--topo-arr)";
 pub(crate) const ACCENT_LIBRARY: &str = "var(--topo-library)";
-const ACCENT_INSTANCE: &str = "var(--accent)";
-const ACCENT_CLIENT: &str = "var(--topo-client)";
-const PEER_COLORS: &[&str] = &[
+pub(crate) const ACCENT_INSTANCE: &str = "var(--accent)";
+pub(crate) const ACCENT_CLIENT: &str = "var(--topo-client)";
+pub(crate) const PEER_COLORS: &[&str] = &[
     "var(--topo-peer-1)",
     "var(--topo-peer-2)",
     "var(--topo-peer-3)",
@@ -185,14 +187,39 @@ async fn gather(state: &WebState) -> TopologyPage {
     // configured service turned this into the slowest page in the UI.
     let secret = super::diagnostics::secret_reader(state.serve.open_vault().await);
 
-    // Shared with `web::diagnostics::gather` — see `checks::snapshot`'s docs
-    // for why the arr probes, library scan, and path check live there instead
-    // of being duplicated per page.
-    let checks::Snapshot {
-        sources: probed,
-        libraries,
-        paths,
-    } = checks::snapshot(&config, &secret).await;
+    // The store is read once for the whole page: the client check needs every
+    // seeding item and the swarm table needs a title per live info hash, and
+    // both come out of the same `all_items` rather than a query per swarm.
+    let items = stored_items(state).await;
+    let titles: HashMap<&str, &str> = items
+        .iter()
+        .filter_map(|item| {
+            item.info_hash
+                .as_deref()
+                .map(|hash| (hash, item.spec.title()))
+        })
+        .collect();
+
+    // Four independent probes — the sources (shared with
+    // `web::diagnostics::gather`; see `checks::snapshot`'s docs), the live
+    // client, the two reachability dials, the friends list — run together
+    // rather than one after another.
+    let (
+        checks::Snapshot {
+            sources: probed,
+            libraries,
+            paths,
+        },
+        (instance_lines, instance_status),
+        (client_label, client_lines, client_status, client_check),
+        friends,
+    ) = tokio::join!(
+        checks::snapshot(&config, &secret),
+        instance_lines(&config, state),
+        client_node(&config, state, &secret, &items),
+        friend_nodes(state),
+    );
+    let swarms = swarm_rows(state, &titles);
 
     let mut sources: Vec<SourceNode> = probed
         .iter()
@@ -236,34 +263,6 @@ async fn gather(state: &WebState) -> TopologyPage {
         format!("{} resolve", paths.checked)
     };
 
-    // The store is read once for the whole page: the client check needs every
-    // seeding item and the swarm table needs a title per live info hash, and
-    // both come out of the same `all_items` rather than a query per swarm.
-    let items = stored_items(state).await;
-    let titles: HashMap<&str, &str> = items
-        .iter()
-        .filter_map(|item| {
-            item.info_hash
-                .as_deref()
-                .map(|hash| (hash, item.spec.title()))
-        })
-        .collect();
-
-    // Four independent probes — the live client, the two reachability dials,
-    // the friends list, the swarm snapshot — run together rather than one
-    // after another.
-    let (
-        (instance_lines, instance_status),
-        (client_label, client_lines, client_status, client_check),
-        friends,
-        swarms,
-    ) = tokio::join!(
-        instance_lines(&config, state),
-        client_node(&config, state, &secret, &items),
-        friend_nodes(state),
-        swarm_rows(state, &titles),
-    );
-
     let Layout {
         nodes,
         edges,
@@ -304,19 +303,18 @@ const MAX_MISMATCHES: usize = 20;
 /// torrent falls on — is testable without either. See `CLAUDE.md` on
 /// preferring store-backed logic as plain parameters.
 ///
-/// Hashes are compared lowercased: `TorrentSummary::hash` documents itself as
-/// lowercase hex, but a hash that came from a `.torrent` sharerr did not build
-/// has no such guarantee, and a case mismatch here would report every torrent
-/// as absent.
+/// Hashes are compared lowercase: every adapter reports `TorrentSummary::hash`
+/// so, and the stored side is folded here, since a case mismatch would report
+/// every torrent as absent.
 pub(crate) fn reconcile(
     expected: &[(String, String)],
     listed: &[sharerr_client::TorrentSummary],
 ) -> ClientCheck {
     use std::collections::HashMap;
 
-    let present: HashMap<String, bool> = listed
+    let present: HashMap<&str, bool> = listed
         .iter()
-        .map(|t| (t.hash.to_lowercase(), t.is_seeding))
+        .map(|t| (t.hash.as_str(), t.is_seeding))
         .collect();
 
     let mut absent = Vec::new();
@@ -324,7 +322,7 @@ pub(crate) fn reconcile(
     let mut confirmed = 0usize;
 
     for (hash, title) in expected {
-        match present.get(&hash.to_lowercase()) {
+        match present.get(hash.to_ascii_lowercase().as_str()) {
             Some(true) => confirmed += 1,
             Some(false) => idle.push(ClientMismatch {
                 title: title.clone(),
@@ -398,10 +396,10 @@ fn expected_seeding(items: &[SharedItem]) -> Vec<(String, String)> {
 ///
 /// `titles` is info hash to title for every stored item that has one, built
 /// once by [`gather`] from the same read the client check uses.
-async fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<SwarmRow> {
+fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<SwarmRow> {
     let mut rows = Vec::new();
-    for swarm in state.serve.swarms().snapshots().await {
-        let hex_hash = hex::encode(swarm.info_hash);
+    for swarm in state.serve.swarms().snapshots() {
+        let hex_hash = swarm.info_hash.to_string();
         let title = match titles.get(hex_hash.as_str()) {
             Some(title) => (*title).to_owned(),
             None => format!("torrent {}", &hex_hash[..8]),
@@ -426,7 +424,7 @@ async fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<Swarm
 /// `report.info` vs `report.fail`) is to only speak up about a poller when it
 /// has something to say, and a row that is simply absent says nothing.
 async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, NodeStatus) {
-    let swarm = state.serve.swarms().stats().await;
+    let swarm = state.serve.swarms().stats();
     let gluetun_error =
         super::settings::gluetun_last_error(&state.serve, GluetunTarget::Tracker).await;
 
@@ -496,9 +494,8 @@ async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, No
     (lines, status)
 }
 
-/// The configured torrent client, live-checked the same way Settings' "Test
-/// connection" button does — see `crate::web::probe::torrent_client_badge`,
-/// whose credential resolution this mirrors.
+/// The configured torrent client, live-checked by `checks::probe_torrent_client`,
+/// as Settings' "Test connection" button is.
 async fn client_node(
     config: &Config,
     state: &WebState,
@@ -506,14 +503,10 @@ async fn client_node(
     items: &[SharedItem],
 ) -> (String, Vec<NodeLine>, NodeStatus, Option<ClientCheck>) {
     let backend = config.torrent_backend;
-    let client = config.torrent_client_for(backend);
-
-    let credential = checks::resolve_torrent_credential(&client, secret);
-
-    let outcome = checks::check_qbit(backend, client.url, client.login, credential).await;
+    let outcome = checks::probe_torrent_client(config, backend, secret).await;
     let label = backend.display_name().to_owned();
 
-    let mut lines = vec![address_line("url", client.url.to_string())];
+    let mut lines = vec![address_line("url", config.torrent_client().url.to_string())];
     // The address the client is *advertised* on — what friends' clients
     // actually dial, and the thing this page is about. Only present on the
     // split-VPN deployment, where it differs from the URL sharerr uses.
@@ -521,12 +514,12 @@ async fn client_node(
         lines.push(address_line("public", public.to_string()));
     }
     // `Ready` carries the authenticated client precisely so a caller with more
-    // to ask does not build a second one — see `QbitOutcome::Ready`. This page
+    // to ask does not build a second one — see `ClientOutcome::Ready`. This page
     // has more to ask: every other check reports what sharerr *believes*, and
     // only the client can say what it is actually doing.
     let mut check = None;
     let status = match outcome {
-        QbitOutcome::Ready {
+        ClientOutcome::Ready {
             version,
             kind,
             client: connected,
@@ -536,7 +529,7 @@ async fn client_node(
             // different category is still seeding the file, and filtering here
             // would report it as absent. The hashes are the join key, so the
             // category adds nothing but a way to be wrong.
-            let reconciled = match connected.list(None).await {
+            let reconciled = match connected.list().await {
                 Ok(listed) => reconcile(&expected_seeding(items), &listed),
                 Err(err) => client_check_failed(sharerr_client::error_chain(&err)),
             };
@@ -559,7 +552,7 @@ async fn client_node(
                 NodeStatus::Ok
             }
         }
-        QbitOutcome::NoCredential => {
+        ClientOutcome::NoCredential => {
             lines.push(line("", "No credential stored"));
             NodeStatus::Error
         }
@@ -568,26 +561,26 @@ async fn client_node(
         // wrong port, refused connection, expired certificate — was already in
         // hand. `line` truncates to the node's width, and the node's <title>
         // repeats every line for the full text on hover.
-        QbitOutcome::CredentialUnreadable(reason) => {
+        ClientOutcome::CredentialUnreadable(reason) => {
             lines.push(line("", "Vault unreadable"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::BadUrl(reason) => {
+        ClientOutcome::BadUrl(reason) => {
             lines.push(line("", "Misconfigured"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::Unreachable(reason) => {
+        ClientOutcome::Unreachable(reason) => {
             lines.push(line("", "Unreachable"));
             lines.push(line("why", reason));
             NodeStatus::Error
         }
-        QbitOutcome::AuthRejected => {
+        ClientOutcome::AuthRejected => {
             lines.push(line("", "Credential rejected"));
             NodeStatus::Error
         }
-        QbitOutcome::Failed(reason) => {
+        ClientOutcome::Failed(reason) => {
             lines.push(line("", "Failed"));
             lines.push(line("why", reason));
             NodeStatus::Error
@@ -721,21 +714,12 @@ async fn friend_nodes(state: &WebState) -> Vec<FriendNode> {
         return Vec::new();
     };
 
-    // Every active friend's endpoint history in one round trip rather than
-    // one per friend.
-    let peer_ids: Vec<i64> = active.iter().map(|peer| peer.id).collect();
-    let endpoints_by_peer = store
-        .peer_endpoints_for(&peer_ids)
-        .await
-        .unwrap_or_default();
+    let endpoints = crate::web::peers::FriendEndpoints::load(&store, &active).await;
 
     active
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(i, peer)| {
-            let endpoints = endpoints_by_peer.get(&peer.id).cloned().unwrap_or_default();
-            friend_node(&peer.label, &endpoints, peer_color(i))
-        })
+        .map(|(i, peer)| friend_node(&peer.label, endpoints.of(peer.id), peer_color(i)))
         .collect()
 }
 

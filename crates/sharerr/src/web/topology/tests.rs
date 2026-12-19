@@ -10,13 +10,9 @@ fn summary(hash: &str, seeding: bool) -> sharerr_client::TorrentSummary {
         name: "whatever".to_owned(),
         save_path: "/downloads".to_owned(),
         content_path: "/downloads/whatever".to_owned(),
-        category: String::new(),
-        tags: Vec::new(),
         is_seeding: seeding,
         is_stopped: !seeding,
-        ratio: None,
-        ratio_limit: None,
-        upload_limit_kib: None,
+        ..sharerr_client::TorrentSummary::default()
     }
 }
 
@@ -616,6 +612,26 @@ async fn gather_on_an_unconfigured_instance_degrades_gracefully() {
     assert!(page.width > 0 && page.height > 0);
 }
 
+/// The legend names every line style the diagram can draw, the restored
+/// one included.
+#[tokio::test]
+async fn the_legend_has_a_row_for_every_line_style() {
+    let (_dir, serve) = crate::state::fixtures::unconfigured();
+    let html = crate::web::body_of(super::page(axum::extract::State(web_state(serve))).await).await;
+
+    for style in EdgeStyle::ALL {
+        assert!(
+            html.contains(&format!(
+                "stroke-dasharray=\"{}\"></line></svg>{}</span>",
+                style.dasharray(),
+                style.label()
+            )),
+            "no legend row for {}",
+            style.label()
+        );
+    }
+}
+
 #[tokio::test]
 async fn gather_includes_a_configured_but_unreachable_arr_source() {
     let (dir, serve) = crate::state::fixtures::unconfigured();
@@ -813,7 +829,7 @@ async fn instance_lines_waits_on_gluetun_before_anything_is_observed() {
 
 fn announce_request(hash: &str, peer_id: [u8; 20]) -> sharerr_torrent::AnnounceRequest {
     sharerr_torrent::AnnounceRequest {
-        info_hash: sharerr_torrent::announce::info_hash_from_hex(hash).unwrap(),
+        info_hash: sharerr_torrent::InfoHash::from_hex(hash).unwrap(),
         peer_id,
         port: 6881,
         left: 0,
@@ -830,18 +846,15 @@ fn announce_request(hash: &str, peer_id: [u8; 20]) -> sharerr_torrent::AnnounceR
 async fn swarm_rows_names_a_torrent_from_the_stored_title_and_counts_its_peers() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let hash = "ab".repeat(20);
-    serve
-        .swarms()
-        .announce(
-            &announce_request(&hash, [1; 20]),
-            "203.0.113.1:6881".parse().unwrap(),
-        )
-        .await;
+    serve.swarms().announce(
+        &announce_request(&hash, [1; 20]),
+        "203.0.113.1:6881".parse().unwrap(),
+    );
     let state = web_state(serve);
     let mut titles = HashMap::new();
     titles.insert(hash.as_str(), "Harborlight");
 
-    let rows = swarm_rows(&state, &titles).await;
+    let rows = swarm_rows(&state, &titles);
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Harborlight");
@@ -856,16 +869,13 @@ async fn swarm_rows_names_a_torrent_from_the_stored_title_and_counts_its_peers()
 async fn swarm_rows_falls_back_to_the_hash_when_untitled() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let hash = "cd".repeat(20);
-    serve
-        .swarms()
-        .announce(
-            &announce_request(&hash, [2; 20]),
-            "203.0.113.2:6881".parse().unwrap(),
-        )
-        .await;
+    serve.swarms().announce(
+        &announce_request(&hash, [2; 20]),
+        "203.0.113.2:6881".parse().unwrap(),
+    );
     let state = web_state(serve);
 
-    let rows = swarm_rows(&state, &HashMap::new()).await;
+    let rows = swarm_rows(&state, &HashMap::new());
 
     assert_eq!(rows.len(), 1);
     assert!(rows[0].title.starts_with("torrent "), "{:?}", rows[0].title);
@@ -881,17 +891,14 @@ async fn swarm_rows_caps_a_long_peer_list_and_counts_the_rest() {
     for i in 0..(MAX_SWARM_PEERS + 3) {
         let mut peer_id = [0u8; 20];
         peer_id[0] = i as u8;
-        serve
-            .swarms()
-            .announce(
-                &announce_request(&hash, peer_id),
-                format!("203.0.113.{}:6881", 10 + i).parse().unwrap(),
-            )
-            .await;
+        serve.swarms().announce(
+            &announce_request(&hash, peer_id),
+            format!("203.0.113.{}:6881", 10 + i).parse().unwrap(),
+        );
     }
     let state = web_state(serve);
 
-    let rows = swarm_rows(&state, &HashMap::new()).await;
+    let rows = swarm_rows(&state, &HashMap::new());
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].peers.len(), MAX_SWARM_PEERS);

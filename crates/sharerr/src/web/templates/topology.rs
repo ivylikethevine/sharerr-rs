@@ -46,6 +46,11 @@ impl TopologyPage {
     pub fn legend(&self) -> &'static [LegendEntry] {
         LEGEND
     }
+
+    /// The legend's line styles, from [`EdgeStyle::ALL`] for the same reason.
+    pub fn edge_styles(&self) -> [EdgeStyle; 4] {
+        EdgeStyle::ALL
+    }
 }
 
 /// One swatch in the topology legend: the glyph, the color it is drawn in
@@ -64,35 +69,35 @@ const LEGEND: &[LegendEntry] = &[
     LegendEntry {
         icon: NodeIcon::Arr,
         lane: Lane::Source,
-        accent: "var(--topo-arr)",
+        accent: crate::web::topology::ACCENT_ARR,
         name: "*arr app",
         meaning: "Sonarr, Radarr, Lidarr or Readarr — a source sharerr reads tagged files from",
     },
     LegendEntry {
         icon: NodeIcon::Library,
         lane: Lane::Source,
-        accent: "var(--topo-library)",
+        accent: crate::web::topology::ACCENT_LIBRARY,
         name: "Library",
         meaning: "A plain [[library]] directory sharerr scans",
     },
     LegendEntry {
         icon: NodeIcon::Instance,
         lane: Lane::Instance,
-        accent: "var(--accent)",
+        accent: crate::web::topology::ACCENT_INSTANCE,
         name: "sharerr",
         meaning: "This instance: the tracker friends announce to and the feed they pull",
     },
     LegendEntry {
         icon: NodeIcon::Client,
         lane: Lane::Client,
-        accent: "var(--topo-client)",
+        accent: crate::web::topology::ACCENT_CLIENT,
         name: "Torrent client",
         meaning: "The client that actually seeds — qBittorrent, Transmission, rTorrent or Deluge",
     },
     LegendEntry {
         icon: NodeIcon::Friend,
         lane: Lane::Friend,
-        accent: "var(--topo-peer-1)",
+        accent: crate::web::topology::PEER_COLORS[0],
         name: "Friend",
         meaning: "One friend. Each gets a color of their own, shared by their box and both lines reaching it",
     },
@@ -312,6 +317,19 @@ pub enum EdgeStyle {
 }
 
 impl EdgeStyle {
+    /// Every style, firmest first: the legend's rows, in its order.
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Dashed, Self::Dotted, Self::Sparse];
+
+    /// The legend's name for the style.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Solid => "Direct",
+            Self::Dashed => "Gossip",
+            Self::Dotted => "Lighthouse",
+            Self::Sparse => "Restored",
+        }
+    }
+
     /// A sentence for the line's hover tooltip: the diagram encodes this as
     /// a dash pattern, and a pattern is exactly the kind of thing a reader
     /// forgets between visits.

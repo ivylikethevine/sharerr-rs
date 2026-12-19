@@ -157,21 +157,17 @@ pub async fn page(State(state): State<WebState>, Query(query): Query<ItemsQuery>
         items.reverse();
     }
 
-    let context = ItemContext::gather(&state, &store).await;
-    let audiences = store.audiences().await.unwrap_or_default();
-
     // The tracker's own view of who is in each swarm right now — first-hand,
     // in memory, and only present for torrents with at least one live peer,
     // so a miss below means "nobody", not "unknown".
-    let swarms: HashMap<String, SwarmCount> = state
-        .serve
-        .swarms()
-        .counts()
-        .await
+    let (context, audiences) = tokio::join!(ItemContext::gather(&state, &store), store.audiences());
+    let counts = state.serve.swarms().counts();
+    let audiences = audiences.unwrap_or_default();
+    let swarms: HashMap<String, SwarmCount> = counts
         .into_iter()
         .map(|(info_hash, (complete, incomplete))| {
             (
-                hex::encode(info_hash),
+                info_hash.to_string(),
                 SwarmCount {
                     complete,
                     incomplete,
@@ -270,8 +266,9 @@ struct ItemContext {
 
 impl ItemContext {
     async fn gather(state: &WebState, store: &Store) -> Self {
-        let active = store.active_peers().await.unwrap_or_default();
-        let (current_token_fp, previous_token_fp) = token_fingerprints(&state.serve).await;
+        let (active, (current_token_fp, previous_token_fp)) =
+            tokio::join!(store.active_peers(), token_fingerprints(&state.serve));
+        let active = active.unwrap_or_default();
         let announce_url = current_announce_url(&state.serve, current_token_fp.is_some());
         Self {
             active,
@@ -957,13 +954,9 @@ fn redirect_with_error(source: MediaSource, file_id: i64, message: &str) -> Resp
 
 /// The tracker's own live view of this item's swarm — `None` before a
 /// torrent exists or when nobody is announcing right now.
-async fn swarm_for(state: &WebState, item: &SharedItem) -> Option<SwarmRow> {
-    let hash = hex::decode(item.info_hash.as_deref()?).ok()?;
-    let swarm = state
-        .serve
-        .swarms()
-        .snapshot(&hash.try_into().ok()?)
-        .await?;
+fn swarm_for(state: &WebState, item: &SharedItem) -> Option<SwarmRow> {
+    let hash = sharerr_torrent::InfoHash::from_hex(item.info_hash.as_deref()?)?;
+    let swarm = state.serve.swarms().snapshot(&hash)?;
 
     let (peers, more) = super::topology::capped_peers(&swarm.peers);
 
@@ -982,57 +975,63 @@ async fn build_detail(
     item: SharedItem,
     query: DetailQuery,
 ) -> ItemDetailPage {
-    let config = state.serve.config().await;
-    let context = ItemContext::gather(state, store).await;
-
     // A path that fails to resolve at all (a non-absolute `arr_path`) is a
     // configuration problem `doctor` already reports; the detail page shows
     // the unmapped path and says plainly that it could not check existence,
     // rather than pretending it knows.
-    let resolved = config.resolver().resolve_for(item.source, &item.arr_path);
-    let (arr_path, sharerr_path, qbit_path, mapping_applied, path_exists) = match &resolved {
+    let resolved = state
+        .serve
+        .with_config(|c| c.resolver().resolve_for(item.source, &item.arr_path))
+        .await;
+    let path_exists = async {
+        match &resolved {
+            Ok(paths) => Some(tokio::fs::try_exists(&paths.sharerr).await.unwrap_or(false)),
+            Err(_) => None,
+        }
+    };
+
+    // Whose swarm a joined item seeds in, by the friend's current name.
+    let joined_from = async {
+        match store.item_origin(item.source, item.file_id).await {
+            Ok(Some(ItemOrigin {
+                peer_id: Some(peer_id),
+                ..
+            })) => store
+                .peer(peer_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|peer| peer.label),
+            _ => None,
+        }
+    };
+
+    let swarm = swarm_for(state, &item);
+    let (context, path_exists, until, audience, joined_from) = tokio::join!(
+        ItemContext::gather(state, store),
+        path_exists,
+        store.share_end(item.source, item.file_id),
+        store.audience(item.source, item.file_id),
+        joined_from,
+    );
+    let until = until.ok().flatten();
+    let audience = audience.ok().flatten();
+
+    let (arr_path, sharerr_path, qbit_path, mapping_applied) = match &resolved {
         Ok(paths) => (
             paths.arr.display().to_string(),
             paths.sharerr.display().to_string(),
             paths.qbit.display().to_string(),
             paths.mapping_applied,
-            Some(paths.sharerr.exists()),
         ),
         Err(_) => (
             item.arr_path.display().to_string(),
             String::new(),
             String::new(),
             false,
-            None,
         ),
     };
-
-    let swarm = swarm_for(state, &item).await;
     let checked = sharerr_torrent::title::check(&item.release_title, &item.spec);
-    let until = store
-        .share_end(item.source, item.file_id)
-        .await
-        .ok()
-        .flatten();
-    let audience = store
-        .audience(item.source, item.file_id)
-        .await
-        .ok()
-        .flatten();
-
-    // Whose swarm a joined item seeds in, by the friend's current name.
-    let joined_from = match store.item_origin(item.source, item.file_id).await {
-        Ok(Some(ItemOrigin {
-            peer_id: Some(peer_id),
-            ..
-        })) => store
-            .peer(peer_id)
-            .await
-            .ok()
-            .flatten()
-            .map(|peer| peer.label),
-        _ => None,
-    };
 
     ItemDetailPage {
         signed_in: true,
@@ -1066,8 +1065,8 @@ async fn build_detail(
         can_retry: item.state == ShareState::Failed,
         can_rebuild: item.info_hash.is_some(),
         can_unshare: item.state != ShareState::Unshared,
-        message_failed: query.error.is_some(),
-        message: query.ok.or(query.error),
+        error: query.error,
+        ok: query.ok,
     }
 }
 

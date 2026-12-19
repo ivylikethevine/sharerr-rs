@@ -22,37 +22,40 @@ pub struct TorrentClientConfig<'a> {
     /// same rename, with a `#[serde(rename)]` keeping the TOML key. See
     /// `docs/CODEQL.md`.
     pub login: Option<&'a str>,
-    /// Vault key holding this client's password, or `None` for a client with no
-    /// password credential.
-    ///
-    /// Named `fallback_credential` rather than spelling out "password" for the
-    /// same reason [`Self::login`] avoids "username": the vault key name is a
-    /// compile-time literal (`secret_keys::TRANSMISSION_PASSWORD` and
-    /// friends), never a runtime secret, but CodeQL's heuristic matches on the
-    /// field identifier alone.
-    pub fallback_credential: Option<&'static str>,
-    /// Vault key holding this client's API key, for clients that have one.
-    ///
-    /// `Some` does not mean a key is stored — only that this client can use
-    /// one. When a value is present under it, it takes precedence over the
-    /// password, hence `primary_credential` — see [`Self::fallback_credential`]
-    /// for why neither field spells out what it names.
-    pub primary_credential: Option<&'static str>,
+    /// The vault key this client authenticates with. Named `credential`
+    /// rather than for what it holds for the same reason [`Self::login`]
+    /// avoids "username": CodeQL's heuristic matches on the identifier alone.
+    pub credential: ClientCredential,
     /// The grouping applied to torrents sharerr creates: qBittorrent's category,
     /// or Transmission's label.
     pub category: &'a str,
     /// qBittorrent's tag; for Transmission this repeats the label.
     pub tag: &'a str,
-    /// Whether to skip hash-checking on add. Always `false` for Transmission,
-    /// which has no such switch.
+    /// Whether to skip hash-checking on add. Always `false` for Transmission and
+    /// rTorrent, which have no such switch.
     pub skip_checking: bool,
 }
 
-impl TorrentClientConfig<'_> {
-    /// The vault key to name when the credential is absent: the password when the
-    /// backend has that concept, since qBittorrent authenticates by API key alone.
-    pub fn credential_name(&self) -> Option<&'static str> {
-        self.fallback_credential.or(self.primary_credential)
+/// The one vault key a torrent client authenticates with. Each backend has
+/// exactly one: qBittorrent an API key, the others a password.
+///
+/// The key's name is a compile-time literal (`secret_keys::*`), never the
+/// secret itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientCredential {
+    /// A key sent as a bearer header on every request: qBittorrent's API key.
+    Bearer(&'static str),
+    /// Sent with [`TorrentClientConfig::login`] where the client has accounts:
+    /// the others' password.
+    SignIn(&'static str),
+}
+
+impl ClientCredential {
+    /// The vault key, whichever kind it is.
+    pub fn vault_key(self) -> &'static str {
+        match self {
+            Self::Bearer(key) | Self::SignIn(key) => key,
+        }
     }
 }
 
@@ -100,8 +103,7 @@ impl Default for QbitConfig {
 /// qBittorrent is the default because every existing config expects it. The choice
 /// is purely which HTTP API is spoken: sharerr's builtin tracker answers announces
 /// whichever client seeds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TorrentBackend {
     #[default]
     Qbittorrent,
@@ -208,6 +210,12 @@ pub struct DelugeConfig {
     /// stands in for qBittorrent's category *and* its tag, same as
     /// [`TransmissionConfig::label`].
     pub label: String,
+    /// Skip Deluge's hash check when adding a torrent (its `seed_mode`).
+    ///
+    /// Default `false`, unlike [`QbitConfig::skip_checking`]: an existing
+    /// Deluge setup is the one most likely to have path mappings still being
+    /// worked out, and a wrong one seeds mismatched data while this is on.
+    pub skip_checking: bool,
 }
 
 impl Default for DelugeConfig {
@@ -217,6 +225,7 @@ impl Default for DelugeConfig {
         Self {
             url: literal_url("http://localhost:8112"),
             label: "sharerr".to_owned(),
+            skip_checking: false,
         }
     }
 }

@@ -10,9 +10,10 @@
 //! test that actually sends the signal.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// Serialises port allocation and spawning.
@@ -46,17 +47,28 @@ struct Lighthouse {
 }
 
 impl Lighthouse {
+    /// Start with `--bind` and `--secret-file` on the command line.
+    fn start(secret_file: &std::path::Path) -> Self {
+        Self::start_with(|command, port| {
+            command
+                .arg("--bind")
+                .arg(format!("127.0.0.1:{port}"))
+                .arg("--secret-file")
+                .arg(secret_file);
+        })
+    }
+
     /// Start on a port nobody else is using, retrying if that turns out to be
-    /// untrue.
+    /// untrue; `configure` tells the child which port to bind.
     ///
     /// `STARTUP` only serialises *this* test binary. Cargo runs several test
     /// binaries at once, and the `sharerr` crate's CLI tests allocate ports the
     /// same way, so two processes can still be handed the same number — after
     /// which one child fails to bind. Retrying on a fresh port is what makes
     /// that a delay instead of a flake.
-    fn start(secret_file: &std::path::Path) -> Self {
+    fn start_with(configure: impl Fn(&mut Command, u16)) -> Self {
         for attempt in 0..5 {
-            if let Some(lighthouse) = Self::try_start(secret_file) {
+            if let Some(lighthouse) = Self::try_start(&configure) {
                 return lighthouse;
             }
             std::thread::sleep(Duration::from_millis(100 * (attempt + 1)));
@@ -64,34 +76,50 @@ impl Lighthouse {
         panic!("the lighthouse never came up on any port");
     }
 
-    fn try_start(secret_file: &std::path::Path) -> Option<Self> {
+    fn try_start(configure: &impl Fn(&mut Command, u16)) -> Option<Self> {
         let guard = STARTUP
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let port = free_port();
-        let child = Command::new(env!("CARGO_BIN_EXE_sharerr-lighthouse"))
-            .arg("--bind")
-            .arg(format!("127.0.0.1:{port}"))
-            .arg("--secret-file")
-            .arg(secret_file)
-            .stdout(Stdio::null())
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sharerr-lighthouse"));
+        configure(&mut command, port);
+        let mut child = command
+            .env("RUST_LOG", "info")
+            .env("LIGHTHOUSE_LOG_FORMAT", "json")
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .unwrap();
-        let lighthouse = Self { child, port };
-        let ready = lighthouse.wait_until_ready();
+        let bound = announced_bind(child.stdout.take().unwrap(), port);
+        let mut lighthouse = Self { child, port };
+        let ready = lighthouse.wait_until_ready(&bound);
         drop(guard);
         ready.then_some(lighthouse)
     }
 
-    /// Ready means `/health` answers, not merely that the port accepts a
-    /// connection. The port is connectable from `bind`, but the SIGTERM handler
-    /// only exists once `axum::serve(..).with_graceful_shutdown(..)` starts —
-    /// a signal in that window kills the process by default disposition, which
-    /// is the very thing the handler is there to prevent.
-    fn wait_until_ready(&self) -> bool {
+    /// Ready means this child logged binding the port and `/health` answers.
+    ///
+    /// The log line is what makes the answer the child's own: a successful
+    /// `bind` holds the port, so nothing else can answer on it while the child
+    /// lives, whereas a port that merely answers may be another process that
+    /// took it after `free_port` let it go. `/health` then matters because the
+    /// SIGTERM handler only exists once `axum::serve(..)
+    /// .with_graceful_shutdown(..)` starts, a moment after the bind.
+    fn wait_until_ready(&mut self, bound: &mpsc::Receiver<()>) -> bool {
         let deadline = Instant::now() + Duration::from_secs(20);
+        let mut announced = false;
         while Instant::now() < deadline {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                return false;
+            }
+            if !announced {
+                match bound.recv_timeout(Duration::from_millis(50)) {
+                    Ok(()) => announced = true,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return false,
+                }
+                continue;
+            }
             if self
                 .get("/lighthouse/v1/health")
                 .starts_with("HTTP/1.1 200")
@@ -124,6 +152,26 @@ impl Lighthouse {
         let _ = stream.read_to_string(&mut response);
         response
     }
+}
+
+/// Signals once when the child's JSON log says it is listening on `port`, and
+/// keeps draining its stdout after, so a full pipe never blocks it.
+fn announced_bind(stdout: ChildStdout, port: u16) -> mpsc::Receiver<()> {
+    let (tx, rx) = mpsc::channel();
+    let address = format!("\"bind\":\"127.0.0.1:{port}\"");
+    std::thread::spawn(move || {
+        let mut tx = Some(tx);
+        for line in BufReader::new(stdout).lines() {
+            let Ok(line) = line else { break };
+            if line.contains("lighthouse listening")
+                && line.contains(&address)
+                && let Some(tx) = tx.take()
+            {
+                let _ = tx.send(());
+            }
+        }
+    });
+    rx
 }
 
 impl Drop for Lighthouse {
@@ -247,33 +295,18 @@ fn sigterm_shuts_it_down_rather_than_being_ignored() {
 #[test]
 fn the_bind_address_can_come_from_the_environment() {
     let dir = tempfile::tempdir().unwrap();
-    let guard = STARTUP
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_sharerr-lighthouse"))
-        .env("LIGHTHOUSE_BIND", format!("127.0.0.1:{port}"))
-        .env("LIGHTHOUSE_SECRET_FILE", dir.path().join("from-env.secret"))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let secret_file = dir.path().join("from-env.secret");
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let mut listening = false;
-    while Instant::now() < deadline {
-        if TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            listening = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    drop(guard);
-    let _ = child.kill();
-    let _ = child.wait();
+    // Ready only once the child logs binding the port it was given, so a
+    // LIGHTHOUSE_BIND that was not honoured never comes up.
+    let lighthouse = Lighthouse::start_with(|command, port| {
+        command
+            .env("LIGHTHOUSE_BIND", format!("127.0.0.1:{port}"))
+            .env("LIGHTHOUSE_SECRET_FILE", &secret_file);
+    });
+    drop(lighthouse);
 
-    assert!(listening, "LIGHTHOUSE_BIND was not honoured");
-    assert!(dir.path().join("from-env.secret").is_file());
+    assert!(secret_file.is_file());
 }
 
 #[test]

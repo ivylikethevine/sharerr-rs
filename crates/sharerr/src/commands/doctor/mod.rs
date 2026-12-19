@@ -12,7 +12,7 @@
 
 use anyhow::{Result, bail};
 
-use crate::checks::{self, ArrOutcome, DirOutcome, QbitOutcome};
+use crate::checks::{self, ArrOutcome, ClientOutcome, DirOutcome};
 use secrecy::SecretString;
 use sharerr_arr::Discovered;
 use sharerr_client::error_chain;
@@ -123,7 +123,7 @@ impl Report {
 }
 
 /// Prints up to [`MAX_LISTED`] items via `show`, then a "... and N more" line
-/// for the rest — the truncation shape both `check_paths` overflow reports
+/// for the rest — the truncation shape both `report_paths` overflow reports
 /// share.
 fn report_capped<T>(
     report: &mut Report,
@@ -147,7 +147,7 @@ pub async fn run(
     config_error: Option<&str>,
     args: &crate::cli::DoctorArgs,
 ) -> Result<()> {
-    let report = checks(config, config_error, args).await;
+    let report = checks(config, config_error, args, None).await;
     if report.json {
         println!("{}", serde_json::to_string_pretty(&report.json())?);
     } else {
@@ -157,20 +157,30 @@ pub async fn run(
 }
 
 /// The same checks as `doctor --json`, read-only (no `--fix`, no path
-/// suggestions), for the management API's `GET /api/v1/doctor`.
-pub(crate) async fn json_report(config: &Config, config_error: Option<&str>) -> serde_json::Value {
+/// suggestions), for the management API's `GET /api/v1/doctor`, on `served`:
+/// the store `serve` already holds, or why it would not open.
+pub(crate) async fn json_report(
+    config: &Config,
+    config_error: Option<&str>,
+    served: Result<Store, String>,
+) -> serde_json::Value {
     let args = crate::cli::DoctorArgs {
         json: true,
         ..Default::default()
     };
-    checks(config, config_error, &args).await.json()
+    checks(config, config_error, &args, Some(served))
+        .await
+        .json()
 }
 
-/// Every check, in order. `args.json` holds the lines back instead of printing them.
+/// Every check, in order. `args.json` holds the lines back instead of printing
+/// them. `served` is a running instance's store; `None` opens one, as the CLI
+/// does.
 async fn checks(
     config: &Config,
     config_error: Option<&str>,
     args: &crate::cli::DoctorArgs,
+    served: Option<Result<Store, String>>,
 ) -> Report {
     let fix = args.fix;
     let mut report = Report {
@@ -189,33 +199,64 @@ async fn checks(
     config_summary(config, &mut report);
 
     report.section("vault");
-    let (vault, torrent_credential) = check_vault(config, &mut report);
+    // Off the runtime: opening the vault is an Argon2 derivation, and a
+    // running instance answers `/health` on the same runtime.
+    let opened = {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || crate::secrets::open_vault(&config))
+            .await
+            .unwrap_or_else(|err| Err(anyhow::anyhow!("the vault task panicked: {err}")))
+    };
+    let (vault, torrent_credential) = check_vault(config, opened, &mut report);
 
     report.section("database");
-    check_database(config, &mut report).await;
+    check_database(config, served, &mut report).await;
+
+    // The *arr probes and the library scan run together, the walks off the
+    // runtime, the same gather the diagnostics page renders.
+    let stored = |key: &'static str| vault_credential(vault.as_ref(), key);
+    let snapshot = checks::snapshot(config, &stored).await;
 
     let mut discovered = Vec::new();
-    let sources = config.configured_sources();
-    for kind in sources.iter().copied() {
+    for (kind, outcome) in snapshot.sources {
         // `service()` is Some for everything `configured_sources` returned.
         let Some(service) = config.service(kind) else {
             continue;
         };
         report.section(kind.as_str());
-        discovered.extend(check_arr(kind, service, config, vault.as_ref(), fix, &mut report).await);
+        discovered.extend(
+            report_arr(
+                kind,
+                service,
+                config,
+                outcome,
+                vault.as_ref(),
+                fix,
+                &mut report,
+            )
+            .await,
+        );
     }
-    for library in &config.library {
-        report.section(&format!("library {}", library.path.display()));
-        discovered.extend(check_library(library, &mut report));
+    match snapshot.libraries {
+        checks::LibraryScan::Scanned(scanned) => {
+            for (library, outcome) in scanned {
+                report.section(&format!("library {}", library.path.display()));
+                discovered.extend(report_library(&library, outcome, &mut report));
+            }
+        }
+        checks::LibraryScan::Panicked(reason) => {
+            report.section("libraries");
+            report.fail(format!("the library scan did not complete: {reason}"));
+        }
     }
-    if sources.is_empty() && config.library.is_empty() {
+    if config.configured_sources().is_empty() && config.library.is_empty() {
         report.section("library sources");
         report
             .fail("no *arr app or [[library]] directory is configured — there is nothing to share");
     }
 
     report.section(config.torrent_backend.as_str());
-    check_qbit(config, torrent_credential, fix, &mut report).await;
+    check_client(config, torrent_credential, fix, &mut report).await;
 
     // Independent of each other: a dual-VPN deployment keeps the torrent client behind
     // its own tunnel, and a broken client-tunnel key would otherwise never surface
@@ -239,7 +280,7 @@ async fn checks(
     check_reachability(config, &mut report).await;
 
     report.section("paths");
-    check_paths(config, &discovered, &mut report);
+    report_paths(config, &snapshot.paths, &mut report);
 
     if args.suggest_paths {
         report.section("path suggestions");
@@ -280,14 +321,15 @@ fn summarize(failures: usize, warnings: usize, quiet: bool) -> Result<()> {
 
 // ------------------------------------------------------------------ vault
 
-/// Open the vault and report which keys are present. Also hands back the
+/// Report on the vault `opened` and which keys it holds. Also hands back the
 /// torrent client's resolved credential, so the client section can use the
 /// one this section already diagnosed instead of resolving it a second time.
 fn check_vault(
     config: &Config,
+    opened: anyhow::Result<Vault>,
     report: &mut Report,
 ) -> (Option<Vault>, Option<checks::TorrentCredential>) {
-    let vault = match crate::secrets::open_vault(config) {
+    let vault = match opened {
         Ok(vault) => vault,
         Err(err) => {
             // `{:#}` renders anyhow's context chain, which already names the
@@ -330,7 +372,7 @@ fn check_vault(
 ///
 /// Which key wins is `checks::resolve_torrent_credential`'s decision, made
 /// once for every caller; this only reports it. The resolved credential is
-/// returned so `check_qbit` can authenticate with it.
+/// returned so `check_client` can authenticate with it.
 fn check_torrent_credential(
     vault: &Vault,
     client: &sharerr_core::config::TorrentClientConfig<'_>,
@@ -344,32 +386,11 @@ fn check_torrent_credential(
 
     match checks::resolve_torrent_credential(client, &stored) {
         Ok(Some(credential)) => {
-            match (
-                &credential,
-                client.primary_credential,
-                client.fallback_credential,
-            ) {
-                (checks::TorrentCredential::ApiKey(_), Some(key), Some(fallback)) => report.ok(
-                    format!("{key} is set — it takes precedence over {fallback}"),
-                ),
-                (checks::TorrentCredential::ApiKey(_), Some(key), None) => {
-                    report.ok(format!("{key} is set"));
-                }
-                (checks::TorrentCredential::Password(_), _, Some(fallback)) => {
-                    report.ok(format!("{fallback} is set"));
-                }
-                // A credential only ever resolves from a configured key.
-                _ => {}
-            }
+            report.ok(format!("{} is set", client.credential.vault_key()));
             Some(credential)
         }
-        // Neither is stored. The password is the one to name when the backend
-        // has that concept; qBittorrent authenticates by API key alone, so a
-        // missing key there is the whole story.
         Ok(None) => {
-            if let Some(key) = client.credential_name() {
-                fail_missing(report, key);
-            }
+            fail_missing(report, client.credential.vault_key());
             None
         }
         Err(reason) => {
@@ -392,11 +413,24 @@ fn fail_missing(report: &mut Report, key: &str) {
     report.fail(format!("{key} is missing — {}", fix_hint(key)));
 }
 
-/// Report that `key` could not be read from the vault, with the cause chain —
-/// vault errors wrap a source (a decryption or I/O failure), and that source is
-/// what actually tells the operator what to go and fix.
-fn fail_unreadable(report: &mut Report, key: &str, err: impl std::error::Error) {
-    report.fail(format!("{key} could not be read: {}", error_chain(&err)));
+/// A stored secret as [`checks::snapshot`] takes one, with this command's
+/// wording for a vault that did not open or could not be read. An unreadable
+/// key carries the cause chain: vault errors wrap a source (a decryption or
+/// I/O failure), and that source is what tells the operator what to fix.
+fn vault_credential(
+    vault: Option<&Vault>,
+    key: &'static str,
+) -> Result<Option<SecretString>, String> {
+    let Some(vault) = vault else {
+        // The vault section already said why it could not be opened; do not
+        // restate it, but do record that this check could not run.
+        return Err(format!(
+            "skipped: {key} is unreadable until the vault opens"
+        ));
+    };
+    vault
+        .get(key)
+        .map_err(|err| format!("{key} could not be read: {}", error_chain(&err)))
 }
 
 /// Fetch an *optional* secret without reporting its absence.
@@ -412,24 +446,19 @@ fn quiet_credential(vault: Option<&Vault>, key: &str) -> Option<SecretString> {
 /// **exactly once**. A read error and a missing entry have different fixes,
 /// and reporting a decryption failure as a missing value sends the operator
 /// the wrong way.
-fn credential(vault: Option<&Vault>, key: &str, report: &mut Report) -> Option<SecretString> {
-    let Some(vault) = vault else {
-        // The vault section already said why it could not be opened; do not
-        // restate it, but do record that this check could not run.
-        report.fail(format!(
-            "skipped: {key} is unreadable until the vault opens"
-        ));
-        return None;
-    };
-
-    match vault.get(key) {
+fn credential(
+    vault: Option<&Vault>,
+    key: &'static str,
+    report: &mut Report,
+) -> Option<SecretString> {
+    match vault_credential(vault, key) {
         Ok(Some(value)) => Some(value),
         Ok(None) => {
             fail_missing(report, key);
             None
         }
-        Err(err) => {
-            fail_unreadable(report, key, err);
+        Err(reason) => {
+            report.fail(reason);
             None
         }
     }
@@ -437,11 +466,24 @@ fn credential(vault: Option<&Vault>, key: &str, report: &mut Report) -> Option<S
 
 // ------------------------------------------------------------------ database
 
-async fn check_database(config: &Config, report: &mut Report) {
+/// The database, opened here or, for a running instance, the one it serves
+/// from: a second pool there would re-run the migrations on every call.
+async fn check_database(
+    config: &Config,
+    served: Option<Result<Store, String>>,
+    report: &mut Report,
+) {
     let path = config.database_path();
-    match Store::open(&path, (&config.retention).into()).await {
-        Ok(store) => {
-            report.ok(format!("opened {} and applied migrations", path.display()));
+    let opened = match served {
+        Some(served) => served.map(|store| (store, "is open")),
+        None => Store::open(&path, (&config.retention).into())
+            .await
+            .map(|store| (store, "opened, migrations applied"))
+            .map_err(|err| error_chain(&err)),
+    };
+    match opened {
+        Ok((store, how)) => {
+            report.ok(format!("{} {how}", path.display()));
             match store.counts_by_state().await {
                 Ok(counts) => {
                     let total: i64 = counts.iter().map(|(_, count)| count).sum();
@@ -450,16 +492,18 @@ async fn check_database(config: &Config, report: &mut Report) {
                 Err(err) => report.fail(format!("reading shared_items: {err}")),
             }
         }
-        Err(err) => report.fail(format!("{}: {}", path.display(), error_chain(&err))),
+        Err(reason) => report.fail(format!("{}: {reason}", path.display())),
     }
 }
 
 // ------------------------------------------------------------------ *arr
 
-async fn check_arr(
+/// Report one *arr source's `outcome`, handing back the items it found.
+async fn report_arr(
     kind: MediaSource,
     service: &ServiceConfig,
     config: &Config,
+    outcome: ArrOutcome,
     vault: Option<&Vault>,
     fix: bool,
     report: &mut Report,
@@ -469,31 +513,14 @@ async fn check_arr(
         return Vec::new();
     };
 
-    // `credential` reports its own failure, in this command's voice and with the
-    // `vault set` hint. Handing `checks` an `Ok(None)` afterwards would report it a
-    // second time, so a missing credential short-circuits here instead.
-    let Some(arr_credential) = credential(vault, key_name, report) else {
-        return Vec::new();
-    };
-
-    // Cloned before the first check consumes it: `--fix` needs a live credential
-    // to create the tag with, and re-deriving it from the vault a second time
-    // would mean opening it twice for one command.
-    let credential_for_fix = arr_credential.clone();
-
-    let outcome = checks::check_arr(
-        kind,
-        Some(&service.url),
-        Ok(Some(arr_credential)),
-        &config.tag,
-    )
-    .await;
-
     // `TagMissing` is the one mechanical case `--fix` can close here: creating
     // the tag turns it into `TagUnused` (or `Ready`, if content already carries
     // it by the time this runs) without a restart or a second invocation.
-    if fix && let ArrOutcome::TagMissing { .. } = &outcome {
-        fix_missing_tag(kind, service, config, credential_for_fix, report).await;
+    if fix
+        && let ArrOutcome::TagMissing { .. } = &outcome
+        && let Some(credential) = quiet_credential(vault, key_name)
+    {
+        fix_missing_tag(kind, service, config, credential, report).await;
         return Vec::new();
     }
 
@@ -546,11 +573,12 @@ async fn check_arr(
         ArrOutcome::Unreachable(reason) => {
             report.fail(format!("{} could not be reached: {reason}", service.url));
         }
+        ArrOutcome::NoCredential => fail_missing(report, key_name),
         ArrOutcome::BadUrl(reason)
         | ArrOutcome::Failed(reason)
         | ArrOutcome::CredentialUnreadable(reason) => report.fail(reason),
-        // Both are unreachable from here: the credential was resolved above.
-        ArrOutcome::NotConfigured | ArrOutcome::NoCredential => {}
+        // Unreachable from here: only configured sources are probed.
+        ArrOutcome::NotConfigured => {}
     }
     Vec::new()
 }
@@ -586,11 +614,13 @@ async fn fix_missing_tag(
 
 // ------------------------------------------------------------------ library
 
-fn check_library(
+/// Report one `[[library]]` scan's `outcome`, handing back the items it found.
+fn report_library(
     library: &sharerr_core::config::LibraryConfig,
+    outcome: DirOutcome,
     report: &mut Report,
 ) -> Vec<Discovered> {
-    match checks::check_library(library) {
+    match outcome {
         DirOutcome::Missing => {
             report.fail(format!(
                 "{} does not exist as sharerr sees it — check the mount",
@@ -643,7 +673,7 @@ fn check_library(
 /// `check_torrent_credential`); when it is `None` that section has already
 /// said why — a missing key, an unreadable one, or a vault that would not
 /// open — so this only records that the check could not run.
-async fn check_qbit(
+async fn check_client(
     config: &Config,
     credential: Option<checks::TorrentCredential>,
     fix: bool,
@@ -653,26 +683,19 @@ async fn check_qbit(
     let (url, label) = (settings.url, settings.category);
 
     let Some(credential) = credential else {
-        let key = settings.credential_name().unwrap_or("the credential");
+        let key = settings.credential.vault_key();
         report.fail(format!(
             "skipped: {key} is unavailable — see the vault section above"
         ));
         return;
     };
 
-    // Cloned out before `credential` is consumed below: the category check
-    // further down needs its own qBittorrent-specific client, since "category"
-    // is not a concept the generic `TorrentClient` trait carries — Transmission
-    // has none.
-    let (category_credential, checked_key) = match &credential {
-        checks::TorrentCredential::ApiKey(key) => (Some(key.clone()), settings.primary_credential),
-        checks::TorrentCredential::Password(_) => (None, settings.fallback_credential),
-    };
+    let checked_key = settings.credential.vault_key();
     let noun = credential.noun();
 
     // Shared with the web UI's "Test connection" button — see `crate::checks`. The
     // client comes back on success so the checks below do not re-authenticate.
-    let client = match checks::check_qbit(
+    let client = match checks::check_client(
         config.torrent_backend,
         url,
         settings.login,
@@ -680,7 +703,7 @@ async fn check_qbit(
     )
     .await
     {
-        QbitOutcome::Ready {
+        ClientOutcome::Ready {
             version,
             kind,
             client,
@@ -697,56 +720,43 @@ async fn check_qbit(
             }
             client
         }
-        QbitOutcome::AuthRejected => {
-            report.fail(format!(
-                "{url} rejected the {noun} — check {}",
-                checked_key.unwrap_or("the stored credential")
-            ));
+        ClientOutcome::AuthRejected => {
+            report.fail(format!("{url} rejected the {noun} — check {checked_key}"));
             return;
         }
-        QbitOutcome::Unreachable(reason) => {
+        ClientOutcome::Unreachable(reason) => {
             report.fail(format!("{url} could not be reached: {reason}"));
             return;
         }
-        QbitOutcome::BadUrl(reason)
-        | QbitOutcome::Failed(reason)
-        | QbitOutcome::CredentialUnreadable(reason) => {
+        ClientOutcome::BadUrl(reason)
+        | ClientOutcome::Failed(reason)
+        | ClientOutcome::CredentialUnreadable(reason) => {
             report.fail(reason);
             return;
         }
         // Unreachable: the credential was resolved above.
-        QbitOutcome::NoCredential => return,
+        ClientOutcome::NoCredential => return,
     };
 
-    match client.list(Some(label)).await {
-        Ok(torrents) => report.info(format!(
-            "{} torrent(s) already labelled {label:?}",
-            torrents.len()
-        )),
+    match client.list().await {
+        Ok(torrents) => report.info(format!("{} torrent(s) in the client", torrents.len())),
         Err(err) => report.warn(format!("could not list torrents: {err}")),
     }
 
-    // Categories are qBittorrent's own concept — Transmission has only labels,
-    // which need no pre-creation — so this only runs for that backend, and only
-    // once an API key is actually available to build a second client with.
-    if config.torrent_backend == TorrentBackend::Qbittorrent
-        && let Some(credential) = category_credential
-    {
-        check_qbit_category(url, credential, label, fix, report).await;
-    }
+    check_category(client.as_ref(), label, fix, report).await;
 }
 
-/// Whether `label` is a category qBittorrent already knows, and — with `--fix`
-/// — create it if not.
+/// Whether `label` is a category the client already knows, and — with `--fix`
+/// — create it if not. Only qBittorrent has categories apart from the
+/// torrents filed under them; other clients' labels need no creating.
 ///
 /// Unlike a missing tag this is not a hard failure: a torrent adds fine under a
 /// category qBittorrent has never seen, it simply will not appear in the
 /// WebUI's own category list until one exists. Still worth naming, since "the
 /// category picker is empty" is a real point of confusion for an operator who
 /// has not looked at qBittorrent's own settings.
-async fn check_qbit_category(
-    url: &Url,
-    credential: SecretString,
+async fn check_category(
+    client: &dyn sharerr_client::TorrentClient,
     label: &str,
     fix: bool,
     report: &mut Report,
@@ -755,30 +765,23 @@ async fn check_qbit_category(
         return;
     }
 
-    let client = match sharerr_qbit::QbitClient::with_api_key(url, credential) {
-        Ok(client) => client,
-        Err(err) => {
-            report.warn(format!("could not check qBittorrent's categories: {err}"));
+    let kind = client.kind();
+    match client.has_category(label).await {
+        Ok(None) => return,
+        Ok(Some(true)) => {
+            report.ok(format!("category {label:?} exists"));
             return;
         }
-    };
-
-    let categories = match client.categories().await {
-        Ok(categories) => categories,
+        Ok(Some(false)) => {}
         Err(err) => {
-            report.warn(format!("could not list qBittorrent's categories: {err}"));
+            report.warn(format!("could not list {kind}'s categories: {err}"));
             return;
         }
-    };
-
-    if categories.contains(label) {
-        report.ok(format!("category {label:?} exists"));
-        return;
     }
 
     if !fix {
         report.warn(format!(
-            "category {label:?} does not exist in qBittorrent yet — torrents still add \
+            "category {label:?} does not exist in {kind} yet — torrents still add \
              fine, but it will not appear in the WebUI's category list until created. \
              Re-run with --fix, or create it under Options -> Categories"
         ));
@@ -945,7 +948,7 @@ fn describe_advertised(config: &Config) -> String {
 ///
 /// A file has up to three absolute paths at once, and a mismatch between them is
 /// the most likely cause of a sync that appears to work and shares nothing.
-fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) {
+fn report_paths(config: &Config, paths: &checks::PathReport, report: &mut Report) {
     if config.path_map.is_empty() {
         report.info("no path_map configured — all three views are assumed identical");
     } else {
@@ -955,15 +958,13 @@ fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) 
         ));
     }
 
-    if discovered.is_empty() {
+    if paths.checked == 0 {
         report.info("nothing tagged, so there are no paths to resolve");
         return;
     }
 
     // Resolution itself is shared with the web UI — see `crate::checks`. Only the
     // wording below belongs to this command.
-    let paths = checks::check_paths(config, discovered);
-
     report_capped(
         report,
         &paths.invalid,

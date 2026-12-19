@@ -481,29 +481,37 @@ fn build_torrent_client_builds_a_qbit_client_from_a_valid_api_key() {
 }
 
 #[test]
-fn torrent_credential_prefers_an_api_key_over_a_password() {
-    let key = SecretString::from(API_KEY);
-    let password = SecretString::from("hunter2");
+fn a_credential_resolves_to_its_own_kind_and_names_it() {
+    let config = Config::default();
+    let qbit = config.torrent_client_for(TorrentBackend::Qbittorrent);
+    let stored = |_: &'static str| Ok(Some(SecretString::from(API_KEY)));
 
-    let chosen = TorrentCredential::choose(Some(key), Some(password.clone())).unwrap();
+    let chosen = resolve_torrent_credential(&qbit, &stored).unwrap().unwrap();
     assert!(matches!(chosen, TorrentCredential::ApiKey(_)));
     assert_eq!(chosen.noun(), "API key");
 
-    let chosen = TorrentCredential::choose(None, Some(password)).unwrap();
+    let transmission = config.torrent_client_for(TorrentBackend::Transmission);
+    let chosen = resolve_torrent_credential(&transmission, &stored)
+        .unwrap()
+        .unwrap();
     assert!(matches!(chosen, TorrentCredential::Password(_)));
     assert_eq!(chosen.noun(), "username or password");
 
-    assert!(TorrentCredential::choose(None, None).is_none());
+    let empty = |_: &'static str| Ok(None);
+    assert!(resolve_torrent_credential(&qbit, &empty).unwrap().is_none());
 }
 
 #[tokio::test]
 async fn check_qbit_distinguishes_a_missing_from_an_unreadable_credential() {
     let url = Url::parse("http://localhost:8080").unwrap();
 
-    let missing = check_qbit(TorrentBackend::Qbittorrent, &url, None, Ok(None)).await;
-    assert!(matches!(missing, QbitOutcome::NoCredential), "{missing:?}");
+    let missing = check_client(TorrentBackend::Qbittorrent, &url, None, Ok(None)).await;
+    assert!(
+        matches!(missing, ClientOutcome::NoCredential),
+        "{missing:?}"
+    );
 
-    let unreadable = check_qbit(
+    let unreadable = check_client(
         TorrentBackend::Qbittorrent,
         &url,
         None,
@@ -511,7 +519,7 @@ async fn check_qbit_distinguishes_a_missing_from_an_unreadable_credential() {
     )
     .await;
     assert!(
-        matches!(unreadable, QbitOutcome::CredentialUnreadable(_)),
+        matches!(unreadable, ClientOutcome::CredentialUnreadable(_)),
         "{unreadable:?}"
     );
 }
@@ -528,7 +536,7 @@ async fn check_qbit_signs_in_and_reports_the_version() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(
+    let outcome = check_client(
         TorrentBackend::Qbittorrent,
         &base(&server),
         None,
@@ -537,7 +545,7 @@ async fn check_qbit_signs_in_and_reports_the_version() {
     .await;
 
     match outcome {
-        QbitOutcome::Ready { version, kind, .. } => {
+        ClientOutcome::Ready { version, kind, .. } => {
             assert_eq!(version, "v5.2.3");
             assert_eq!(kind, ClientKind::QBittorrent);
         }
@@ -572,7 +580,7 @@ async fn check_qbit_reports_a_rejected_key_as_auth_rejected() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(
+    let outcome = check_client(
         TorrentBackend::Qbittorrent,
         &base(&server),
         None,
@@ -580,7 +588,10 @@ async fn check_qbit_reports_a_rejected_key_as_auth_rejected() {
     )
     .await;
 
-    assert!(matches!(outcome, QbitOutcome::AuthRejected), "{outcome:?}");
+    assert!(
+        matches!(outcome, ClientOutcome::AuthRejected),
+        "{outcome:?}"
+    );
 }
 
 #[tokio::test]
@@ -590,10 +601,10 @@ async fn check_qbit_reports_an_unreachable_client_as_unreachable() {
     let credential = Ok(Some(TorrentCredential::ApiKey(SecretString::from(
         sharerr_testkit::mock::QBIT_API_KEY,
     ))));
-    let outcome = check_qbit(TorrentBackend::Qbittorrent, &url, None, credential).await;
+    let outcome = check_client(TorrentBackend::Qbittorrent, &url, None, credential).await;
 
     assert!(
-        matches!(outcome, QbitOutcome::Unreachable(_)),
+        matches!(outcome, ClientOutcome::Unreachable(_)),
         "{outcome:?}"
     );
 }

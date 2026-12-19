@@ -29,7 +29,7 @@ const POLL_INTERVAL: Duration = Duration::from_secs(3600);
 pub async fn poll_loop(state: Arc<ServeState>) {
     loop {
         if let Ok(store) = state.store().await {
-            let stats = state.swarms().stats().await;
+            let stats = state.swarms().stats();
             if let Err(err) = store
                 .record_swarm_sample(SwarmSample {
                     sampled_at: now_epoch(),

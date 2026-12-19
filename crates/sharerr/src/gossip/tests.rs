@@ -3,6 +3,7 @@
 use super::*;
 use crate::test_support::vault_in;
 use secrecy::SecretString;
+use sharerr_core::endpoint::MAX_FUTURE_SKEW_SECS;
 use sharerr_store::PeerScope;
 
 /// Distinct, non-constant key material for a test identity.
@@ -58,6 +59,25 @@ async fn store_with(labels: &[&str]) -> (Store, Vec<i64>) {
         ids.push(peer.id);
     }
     (store, ids)
+}
+
+/// The lighthouse crate names the endpoint kinds a self-record carries;
+/// ingest reads them back as the store's [`EndpointKind`].
+#[test]
+fn every_kind_a_self_record_carries_is_one_ingest_reads() {
+    let endpoints = sharerr_lighthouse::instance_endpoints(
+        Some("http://203.0.113.9:8477"),
+        Some("http://203.0.113.9:8080"),
+        0,
+    );
+    assert_eq!(endpoints.len(), 3);
+    for endpoint in endpoints {
+        assert!(
+            EndpointKind::parse(&endpoint.kind).is_some(),
+            "{}",
+            endpoint.kind
+        );
+    }
 }
 
 #[test]
@@ -401,8 +421,8 @@ async fn exchange_with_pushes_the_own_record_and_ingests_the_pull() {
         ids[0],
         &server.uri(),
         "outbound-key",
-        Some(&own),
-        &[],
+        Some(&RecordBatch { records: vec![own] }),
+        "",
     )
     .await
     .unwrap();
@@ -430,7 +450,7 @@ async fn exchange_with_skips_the_push_when_there_is_no_own_record() {
         .await;
 
     let http = reqwest::Client::new();
-    exchange_with(&http, &store, ids[0], &server.uri(), "k", None, &[])
+    exchange_with(&http, &store, ids[0], &server.uri(), "k", None, "")
         .await
         .unwrap();
 }
@@ -446,7 +466,7 @@ async fn exchange_with_reports_a_non_success_pull_status_as_an_error() {
         .await;
 
     let http = reqwest::Client::new();
-    let err = exchange_with(&http, &store, ids[0], &server.uri(), "k", None, &[])
+    let err = exchange_with(&http, &store, ids[0], &server.uri(), "k", None, "")
         .await
         .unwrap_err();
     assert!(err.contains("500"), "{err}");
@@ -459,7 +479,7 @@ async fn exchange_with_reports_an_unreachable_host_as_an_error_naming_the_cause(
 
     // Port 0 never accepts a connection — a stand-in for "the friend's
     // sharerr is offline" without depending on any real network.
-    let err = exchange_with(&http, &store, ids[0], "http://127.0.0.1:0", "k", None, &[])
+    let err = exchange_with(&http, &store, ids[0], "http://127.0.0.1:0", "k", None, "")
         .await
         .unwrap_err();
     assert!(

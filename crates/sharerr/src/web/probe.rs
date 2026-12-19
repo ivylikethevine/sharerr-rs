@@ -23,9 +23,7 @@ use sharerr_core::{Config, MediaSource};
 use std::fmt::Write as _;
 
 use super::WebState;
-use crate::checks::{
-    ArrOutcome, DirOutcome, QbitOutcome, check_arr, check_qbit, resolve_torrent_credential,
-};
+use crate::checks::{ArrOutcome, ClientOutcome, DirOutcome, check_arr, probe_torrent_client};
 
 /// Run one service's check and return the HTML fragment htmx swaps in.
 ///
@@ -198,26 +196,22 @@ async fn torrent_client_badge(
     // Which client, and therefore which URL and which vault key, is a
     // parameter rather than inferred from the URL, because two clients can
     // live on the same host.
-    let client = config.torrent_client_for(backend);
-
-    // Opened once — going through `state.secret` for each key would open (and
-    // Argon2-derive) the vault twice for one badge.
     let secret = super::diagnostics::secret_reader(state.serve.open_vault().await);
-    let credential = resolve_torrent_credential(&client, &secret);
-
-    let outcome = check_qbit(backend, client.url, client.login, credential).await;
+    let outcome = probe_torrent_client(config, backend, &secret).await;
 
     match outcome {
-        QbitOutcome::NoCredential => Outcome::Bad("No password stored. Save one first.".to_owned()),
-        QbitOutcome::CredentialUnreadable(reason) | QbitOutcome::BadUrl(reason) => {
+        ClientOutcome::NoCredential => {
+            Outcome::Bad("No password stored. Save one first.".to_owned())
+        }
+        ClientOutcome::CredentialUnreadable(reason) | ClientOutcome::BadUrl(reason) => {
             Outcome::Bad(reason)
         }
-        QbitOutcome::Unreachable(reason) => Outcome::Bad(format!("Could not reach it: {reason}")),
-        QbitOutcome::AuthRejected => {
+        ClientOutcome::Unreachable(reason) => Outcome::Bad(format!("Could not reach it: {reason}")),
+        ClientOutcome::AuthRejected => {
             Outcome::Bad("Reached it, but the credential was rejected.".to_owned())
         }
-        QbitOutcome::Failed(reason) => Outcome::Bad(format!("Signed in, but: {reason}")),
-        QbitOutcome::Ready { version, kind, .. } => {
+        ClientOutcome::Failed(reason) => Outcome::Bad(format!("Signed in, but: {reason}")),
+        ClientOutcome::Ready { version, kind, .. } => {
             Outcome::Good(format!("Signed in to {kind} {version}."))
         }
     }

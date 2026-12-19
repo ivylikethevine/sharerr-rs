@@ -2,11 +2,7 @@
 
 Where to ask for help with sharerr, what to put in the request, and what to
 expect back. What sharerr works with (apps, clients, indexers) and what it
-deliberately does not do is [`COMPATIBILITY.md`](COMPATIBILITY.md). That
-material used to live on this page, so an older reference to `SUPPORT.md`
-for supported services, the feed's magnet link, or the private flag (a
-migration comment, say) now means
-[`COMPATIBILITY.md`](COMPATIBILITY.md#the-feeds-magnet-link).
+deliberately does not do is [`COMPATIBILITY.md`](COMPATIBILITY.md).
 
 ## Contents
 

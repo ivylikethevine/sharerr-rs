@@ -11,7 +11,7 @@ use sharerr_core::{ExternalIds, MediaSpec, SceneMeta};
 use crate::client::ArrClient;
 use crate::error::Result;
 use crate::models::{MediaInfo, Movie, MovieFile, non_empty, non_zero};
-use crate::{Discovered, Tagged, fetch_tagged};
+use crate::{Discovered, Tagged, Walked, fetch_tagged};
 
 impl Tagged for Movie {
     fn tags(&self) -> &[i64] {
@@ -19,10 +19,7 @@ impl Tagged for Movie {
     }
 }
 
-pub(crate) async fn discover(
-    client: &ArrClient,
-    tag_ids: &[i64],
-) -> Result<Vec<(Discovered, Vec<i64>)>> {
+pub(crate) async fn discover(client: &ArrClient, tag_ids: &[i64]) -> Result<Walked> {
     let movies: Vec<Movie> = client.get("movie", &()).await?;
     // Most movies carry their file embedded and this makes no HTTP call at
     // all, but the fallback lookup for the rest runs concurrently rather than
@@ -59,7 +56,7 @@ pub(crate) async fn discover(
             media: file.media_info.clone().and_then(MediaInfo::into_meta),
             scene: scene(movie),
         };
-        discovered.push((item, movie.tags.clone()));
+        discovered.push((movie.tags.clone(), vec![item]));
     }
 
     Ok(discovered)

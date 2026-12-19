@@ -15,7 +15,15 @@ use super::WebState;
 use super::templates::{DebugPage, render};
 
 pub async fn page(State(state): State<WebState>) -> Response {
-    let config = state.serve.config().await;
+    let (bind, tracker_bind) = state
+        .serve
+        .with_config(|c| {
+            (
+                c.server.bind.to_string(),
+                c.tracker.bind.map(|b| b.to_string()),
+            )
+        })
+        .await;
 
     let tracker_base = state.serve.endpoint().current().map(|b| b.to_string());
     let client_base = state
@@ -36,8 +44,8 @@ pub async fn page(State(state): State<WebState>) -> Response {
         tracker_base,
         client_base,
         feed_base,
-        bind: config.server.bind.to_string(),
-        tracker_bind: config.tracker.bind.map(|b| b.to_string()),
+        bind,
+        tracker_bind,
         script,
     })
 }

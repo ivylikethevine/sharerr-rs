@@ -82,10 +82,8 @@ async fn mint_peer(
             .create_peer(label, &SecretString::from(key.clone()), scope)
             .await
             .map_err(|err| match err {
-                sharerr_store::StoreError::UserExists { username } => {
-                    format!("There is already a friend called {username:?}.")
-                }
-                sharerr_store::StoreError::InvalidUser(message) => message.to_owned(),
+                sharerr_store::StoreError::NameTaken { .. }
+                | sharerr_store::StoreError::InvalidInput(_) => err.to_string(),
                 err => format!("could not add that friend: {err}"),
             })?;
         Ok::<_, String>((peer, key))
@@ -131,8 +129,8 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
     };
     // The key they issued has to land in the vault, so a vault that will not
     // open stops this before a row exists that nothing could complete.
-    let mut vault = match state.serve.open_vault().await {
-        Ok(vault) => vault,
+    match state.serve.open_vault().await {
+        Ok(_) => {}
         Err(reason) => {
             return rejected(
                 &state,
@@ -154,7 +152,8 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
             }
             Err(err) => return rejected(&state, &format!("could not look that up: {err}")).await,
         };
-        if let Err(reason) = crate::pairing::apply_invite(&store, &mut vault, &peer, &invite).await
+        if let Err(reason) =
+            crate::pairing::apply_invite(&store, &state.serve, &peer, &invite).await
         {
             return rejected(&state, &reason).await;
         }
@@ -172,7 +171,7 @@ pub async fn pair(State(state): State<WebState>, Form(form): Form<PairForm>) -> 
         return rejected(&state, "give this friend a name before pairing").await;
     }
     let (peer, key) = ok_or_return!(mint_peer(&state, &store, &label, form.scope).await);
-    if let Err(reason) = crate::pairing::apply_invite(&store, &mut vault, &peer, &invite).await {
+    if let Err(reason) = crate::pairing::apply_invite(&store, &state.serve, &peer, &invite).await {
         return rejected(&state, &reason).await;
     }
     tracing::info!(peer = %peer.label, scope = peer.scope.as_str(), "added a friend from an invite");
@@ -351,21 +350,8 @@ pub async fn set_gossip(
     let key = form.key.trim().to_owned();
     let clear = form.clear_key.is_some();
     if !key.is_empty() || clear {
-        let written = state
-            .serve
-            .with_vault(move |mut vault| {
-                let vault_key = secret_keys::peer_gossip_key(id);
-                let result = if clear {
-                    vault.remove(&vault_key).map(|_| ())
-                } else {
-                    vault.put(&vault_key, &SecretString::from(key))
-                };
-                Ok(result.map_err(|err| format!("could not store the key: {err}")))
-            })
-            .await;
-        // The outer `Err` is the vault not opening, rejected as it reads; the
-        // inner one the write itself.
-        if let Err(reason) = written.and_then(|written| written) {
+        let key = (!clear).then(|| SecretString::from(key));
+        if let Err(reason) = state.serve.set_outbound_key(id, key).await {
             return rejected(&state, &reason).await;
         }
     }
@@ -464,6 +450,22 @@ async fn render_preview(
     crate::torznab::xml(crate::torznab::render_feed(&matched))
 }
 
+/// Each of `peers`' endpoint history, newest first, in one round trip rather
+/// than one per friend; a friend the store could not answer for has none.
+pub(crate) struct FriendEndpoints(std::collections::HashMap<i64, Vec<sharerr_store::PeerEndpoint>>);
+
+impl FriendEndpoints {
+    pub(crate) async fn load(store: &sharerr_store::Store, peers: &[Peer]) -> Self {
+        let ids: Vec<i64> = peers.iter().map(|peer| peer.id).collect();
+        Self(store.peer_endpoints_for(&ids).await.unwrap_or_default())
+    }
+
+    /// One friend's history.
+    pub(crate) fn of(&self, peer_id: i64) -> &[sharerr_store::PeerEndpoint] {
+        self.0.get(&peer_id).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// The most recently observed sighting of one [`EndpointKind`], relying on
 /// [`sharerr_store::Store::peer_endpoints_for`]'s own
 /// `observed_at DESC, id DESC` ordering — so the *first* match here is
@@ -497,11 +499,7 @@ pub async fn export(State(state): State<WebState>) -> Response {
         Err(err) => return rejected(&state, &format!("could not list friends: {err}")).await,
     };
 
-    let peer_ids: Vec<i64> = active.iter().map(|peer| peer.id).collect();
-    let endpoints_by_peer = store
-        .peer_endpoints_for(&peer_ids)
-        .await
-        .unwrap_or_default();
+    let endpoints = FriendEndpoints::load(&store, &active).await;
 
     // Only opened when at least one active friend actually has a gossip key
     // stored — `Vault::key_names` (via `secrets_present`, the same call the
@@ -511,7 +509,11 @@ pub async fn export(State(state): State<WebState>) -> Response {
     // A failure to then open the vault degrades the export rather than
     // failing it outright: every other field is still useful on its own,
     // and the missing keys are called out in the file.
-    let stored_secrets = super::settings::secrets_present(&state.serve.config().await).await;
+    let vault_path = state
+        .serve
+        .with_config(sharerr_core::Config::vault_path)
+        .await;
+    let stored_secrets = super::settings::secrets_present(vault_path).await;
     let any_gossip_key = active
         .iter()
         .any(|peer| stored_secrets.contains(&secret_keys::peer_gossip_key(peer.id)));
@@ -525,10 +527,7 @@ pub async fn export(State(state): State<WebState>) -> Response {
     let imports: Vec<sharerr_core::config::PeerImport> = active
         .iter()
         .map(|peer| {
-            let last_addr = endpoints_by_peer
-                .get(&peer.id)
-                .map(Vec::as_slice)
-                .and_then(|endpoints| latest_endpoint(endpoints, EndpointKind::Api))
+            let last_addr = latest_endpoint(endpoints.of(peer.id), EndpointKind::Api)
                 .map(|endpoint| endpoint.addr.clone());
             let gossip_key = vault.as_ref().and_then(|vault| {
                 vault
@@ -596,44 +595,38 @@ async fn rejected(state: &WebState, message: &str) -> Response {
 /// means.
 async fn rows(
     store: &sharerr_store::Store,
-    config: &sharerr_core::Config,
+    tag: &str,
+    vault_path: std::path::PathBuf,
 ) -> Result<Vec<PeerRow>, String> {
     let peers = store
         .list_peers()
         .await
         .map_err(|err| format!("could not list friends: {err}"))?;
-    let peer_ids: Vec<i64> = peers.iter().map(|peer| peer.id).collect();
-    let (endpoints_by_peer, counts) = tokio::join!(
-        store.peer_endpoints_for(&peer_ids),
+    let (endpoints, counts) = tokio::join!(
+        FriendEndpoints::load(store, &peers),
         store.seeding_summaries(&peers),
     );
-    let endpoints_by_peer = endpoints_by_peer.unwrap_or_default();
     let counts = counts.ok();
-    let stored_secrets = super::settings::secrets_present(config).await;
+    let stored_secrets = super::settings::secrets_present(vault_path).await;
     Ok(peers
         .iter()
         .enumerate()
         .map(|(index, peer)| {
-            let endpoints = endpoints_by_peer
-                .get(&peer.id)
-                .map_or(&[][..], Vec::as_slice);
             let key_set = stored_secrets.contains(&secret_keys::peer_gossip_key(peer.id));
             let sharing = counts.as_ref().map(|counts| counts[index]);
-            PeerRow {
-                friend_tag: peer.limits().friend.map_or_default(|friend| {
-                    format!("{}-{friend}", config.tag.to_ascii_lowercase())
-                }),
-                ..row(peer, endpoints, key_set, sharing)
-            }
+            row(peer, tag, endpoints.of(peer.id), key_set, sharing)
         })
         .collect())
 }
 
 async fn build(state: &WebState, error: Option<String>) -> PeersPage {
-    let config = state.serve.config().await;
+    let (tag, vault_path) = state
+        .serve
+        .with_config(|c| (c.tag.clone(), c.vault_path()))
+        .await;
 
     let listed = match state.serve.store().await {
-        Ok(store) => rows(&store, &config).await,
+        Ok(store) => rows(&store, &tag, vault_path).await,
         Err(reason) => Err(reason),
     };
     let (peers, list_error) = match listed {
@@ -666,8 +659,10 @@ pub(crate) fn scope_options() -> Vec<SelectOption> {
         .collect()
 }
 
+/// `tag` is the configured *arr tag, which a friend's own tag extends.
 fn row(
     peer: &Peer,
+    tag: &str,
     endpoints: &[sharerr_store::PeerEndpoint],
     gossip_key_set: bool,
     sharing: Option<SeedingSummary>,
@@ -684,7 +679,10 @@ fn row(
         scope_label: peer.scope.label(),
         max_size_gib: peer.max_size_bytes.map_or_default(format_gib),
         max_height: peer.max_height.unwrap_or(0),
-        friend_tag: String::new(),
+        friend_tag: peer
+            .limits()
+            .friend
+            .map_or_default(|friend| format!("{}-{friend}", tag.to_ascii_lowercase())),
         created: ago(peer.created_at),
         created_absolute: absolute(peer.created_at),
         last_seen: match peer.last_seen_at {
@@ -713,7 +711,6 @@ fn row(
                 via: e.via.as_str(),
             })
             .collect(),
-        setup_done: setup.iter().filter(|step| step.done).count(),
         setup,
     }
 }

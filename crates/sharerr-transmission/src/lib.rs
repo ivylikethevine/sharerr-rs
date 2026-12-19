@@ -24,9 +24,8 @@
 //! applied by this crate rather than by the server — see [`TransmissionClient::list`].
 
 use async_trait::async_trait;
-use base64::Engine as _;
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sharerr_client::{
     AddRequest, ClientError, ClientKind, Result, RpcConnection, SeedingLimits, SessionSlot,
@@ -83,7 +82,10 @@ impl TransmissionClient {
     /// rotated token — a proxy stripping the header, most likely — and looping on
     /// it would turn a misconfiguration into a hang.
     async fn rpc(&self, method: &str, arguments: Value) -> Result<Value> {
-        let body = json!({ "method": method, "arguments": arguments });
+        let body = Request {
+            method,
+            arguments: &arguments,
+        };
 
         for attempt in 0..2 {
             let mut request = self.connection.post().json(&body);
@@ -155,6 +157,13 @@ impl TransmissionClient {
     }
 }
 
+/// One RPC call's body, borrowing its arguments rather than copying them.
+#[derive(Serialize)]
+struct Request<'a> {
+    method: &'a str,
+    arguments: &'a Value,
+}
+
 #[derive(Debug, Deserialize)]
 struct Envelope {
     result: String,
@@ -170,8 +179,7 @@ struct Envelope {
 /// names the call instead.
 ///
 /// The `{ "torrents": [...] }` envelope every `torrent-get` reply wraps its
-/// rows in — one wire shape three different result types shared, previously
-/// declared three times over.
+/// rows in, shared by the three result types.
 #[derive(Debug, Deserialize)]
 struct Torrents<T> {
     // `default = "Vec::new"` rather than a bare `default`: the latter needs
@@ -198,8 +206,6 @@ struct ListedTorrent {
     hash_string: String,
     name: String,
     download_dir: String,
-    #[serde(default)]
-    labels: Vec<String>,
     status: i64,
     #[serde(default)]
     upload_ratio: f64,
@@ -221,7 +227,7 @@ struct ListedTorrent {
 }
 
 impl ListedTorrent {
-    fn into_summary(self, category: Option<&str>) -> TorrentSummary {
+    fn into_summary(self) -> TorrentSummary {
         TorrentSummary {
             content_path: sharerr_client::content_path(&self.download_dir, &self.name),
             // Lowercased because sharerr joins on this against its own store,
@@ -229,7 +235,6 @@ impl ListedTorrent {
             hash: self.hash_string.to_ascii_lowercase(),
             name: self.name,
             save_path: self.download_dir,
-            category: category.unwrap_or_default().to_owned(),
             is_seeding: is_seeding_status(self.status),
             // 0 is `TR_STATUS_STOPPED`.
             is_stopped: self.status == 0,
@@ -238,7 +243,6 @@ impl ListedTorrent {
             // follow the global default or have none.
             ratio_limit: (self.seed_ratio_mode == 1).then_some(self.seed_ratio_limit),
             upload_limit_kib: self.upload_limited.then_some(self.upload_limit),
-            tags: self.labels,
         }
     }
 }
@@ -309,29 +313,22 @@ impl TorrentClient for TransmissionClient {
             .to_owned())
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
         let arguments = self
             .rpc(
                 "torrent-get",
                 json!({
-                    "fields": ["hashString", "name", "downloadDir", "labels", "status",
+                    "fields": ["hashString", "name", "downloadDir", "status",
                                "uploadRatio", "seedRatioLimit", "seedRatioMode",
                                "uploadLimited", "uploadLimit"]
                 }),
             )
             .await?;
         let listed: Torrents<ListedTorrent> = decode("torrent-get", arguments)?;
-
-        // Transmission has no categories, so sharerr's category is simply one
-        // of the labels. Filtering here rather than server-side is why the
-        // trait warns callers not to assume the filter was applied remotely.
         Ok(listed
             .torrents
             .into_iter()
-            .filter(|torrent| {
-                category.is_none_or(|wanted| torrent.labels.iter().any(|l| l == wanted))
-            })
-            .map(|torrent| torrent.into_summary(category))
+            .map(ListedTorrent::into_summary)
             .collect())
     }
 
@@ -352,7 +349,7 @@ impl TorrentClient for TransmissionClient {
     }
 
     async fn add(&self, request: &AddRequest<'_>) -> Result<()> {
-        let metainfo = base64::engine::general_purpose::STANDARD.encode(request.data);
+        let metainfo = sharerr_client::base64(request.data);
 
         // Category and tags both become labels — Transmission has one flat list and
         // no notion of a category.
@@ -366,7 +363,7 @@ impl TorrentClient for TransmissionClient {
         let arguments = json!({
             "metainfo": metainfo,
             "download-dir": request.save_path,
-            "paused": request.stopped,
+            "paused": false,
             "labels": labels,
         });
 
@@ -409,10 +406,10 @@ impl TorrentClient for TransmissionClient {
         .map(|_| ())
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
         // Carrying only the fields with an opinion — a `None` field is left as
         // the torrent has it.
-        let mut arguments = json!({ "ids": [hash] });
+        let mut arguments = json!({ "ids": hashes });
         if let Some(kib) = limits.upload_limit_kib {
             arguments["uploadLimit"] = json!(kib);
             arguments["uploadLimited"] = json!(true);
@@ -422,9 +419,7 @@ impl TorrentClient for TransmissionClient {
             // 1 = this torrent's own limit, overriding the session default.
             arguments["seedRatioMode"] = json!(1);
         }
-        self.rpc("torrent-set", arguments).await?;
-        tracing::info!(hash, ?limits, "applied the configured seeding limits");
-        Ok(())
+        self.rpc("torrent-set", arguments).await.map(drop)
     }
 
     async fn set_trackers(&self, hash: &str, urls: &[Url]) -> Result<()> {
@@ -480,14 +475,25 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use base64::Engine as _;
     use sharerr_testkit::mock::{body_json, calls, urls};
-    use wiremock::matchers::{header_exists, method, path};
+    use wiremock::matchers::{body_string_contains, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn client(server: &MockServer) -> TransmissionClient {
-        let base = sharerr_testkit::mock::base_url(server);
+        client_at(&sharerr_testkit::mock::base_url(server))
+    }
+
+    fn client_at(base: &Url) -> TransmissionClient {
         let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap()
+        TransmissionClient::new(base, &user, SecretString::from(pw)).unwrap()
+    }
+
+    /// An RPC request carrying the session id, so one past the handshake.
+    fn after_handshake() -> wiremock::MockBuilder {
+        Mock::given(method("POST"))
+            .and(path("/transmission/rpc"))
+            .and(header_exists(SESSION_HEADER))
     }
 
     fn ok_body(arguments: Value) -> Value {
@@ -515,9 +521,7 @@ mod tests {
     async fn mount_handshake_then(server: &MockServer, body: Value) {
         mount_handshake(server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(server)
             .await;
@@ -551,10 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_reported_as_unreachable() {
-        let base = sharerr_testkit::net::closed_url();
-        // The socket is a closed port, so no request is ever built from these.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap();
+        let client = client_at(&sharerr_testkit::net::closed_url());
 
         let err = client.version().await.unwrap_err();
         assert!(err.is_unreachable(), "{err}");
@@ -631,7 +632,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn listing_maps_status_and_labels() {
+    async fn listing_maps_status() {
         let server = MockServer::start().await;
         mount_handshake_then(
             &server,
@@ -644,7 +645,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 2);
         // Lowercased, because sharerr joins on this against its own store.
         assert_eq!(all[0].hash, "abcdef");
@@ -676,7 +677,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 4);
         assert_eq!(all[3].ratio, Some(0.5), "a ratio under 1 is not a sentinel");
         assert!(
@@ -698,27 +699,6 @@ mod tests {
         );
     }
 
-    /// Transmission cannot filter by category server-side, so this crate does it —
-    /// and the caller must still get the right answer.
-    #[tokio::test]
-    async fn a_category_filter_is_applied_even_though_transmission_has_no_categories() {
-        let server = MockServer::start().await;
-        mount_handshake_then(
-            &server,
-            ok_body(json!({ "torrents": [
-                { "hashString": "aa", "name": "a", "downloadDir": "/d",
-                  "labels": ["sharerr"], "status": 6 },
-                { "hashString": "bb", "name": "b", "downloadDir": "/d",
-                  "labels": ["something-else"], "status": 6 }
-            ]})),
-        )
-        .await;
-
-        let filtered = client(&server).list(Some("sharerr")).await.unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].hash, "aa");
-    }
-
     /// Replacing trackers goes through `torrent-set`'s `trackerList`: one URL per
     /// line, a blank line between tiers — so one-URL-per-tier means a blank line
     /// between every pair.
@@ -727,11 +707,9 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains(
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains(
                 "http://new.example:41234/announce\\n\\nhttp://old.example:8477/announce",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
@@ -810,10 +788,8 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-add"))
+        after_handshake()
+            .and(body_string_contains("torrent-add"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-added": { "id": 7, "hashString": "abc123" } }),
             )))
@@ -821,13 +797,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains("uploadLimit"))
-            .and(wiremock::matchers::body_string_contains("seedRatioLimit"))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("uploadLimit"))
+            .and(body_string_contains("seedRatioLimit"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)
@@ -848,17 +822,11 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains(
-                "\"uploadLimited\":true",
-            ))
-            .and(wiremock::matchers::body_string_contains(
-                "\"uploadLimit\":512",
-            ))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("\"uploadLimited\":true"))
+            .and(body_string_contains("\"uploadLimit\":512"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)
@@ -899,7 +867,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all[0].upload_limit_kib, Some(512));
         assert_eq!(
             all[1].upload_limit_kib, None,
@@ -916,9 +884,7 @@ mod tests {
 
         // Exactly one call expected after the handshake — an unwanted
         // torrent-set would push this past 1 and fail verification on drop.
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-added": { "hashString": "abc123" } }),
             )))
@@ -937,13 +903,11 @@ mod tests {
     /// last segment rather than appending to it.
     #[test]
     fn a_subpath_base_url_keeps_its_prefix() {
-        let base = Url::parse("http://box.lan/transmission-proxy").unwrap();
         // This test only checks URL-join behavior; no request is ever sent.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap();
-        assert_eq!(
-            client.connection.endpoint().as_str(),
-            "http://box.lan/transmission-proxy/transmission/rpc"
+        let client = client_at(&Url::parse("http://box.lan/transmission-proxy").unwrap());
+        assert!(
+            format!("{client:?}").contains("http://box.lan/transmission-proxy/transmission/rpc"),
+            "{client:?}"
         );
     }
 
@@ -978,9 +942,7 @@ mod tests {
     async fn a_body_that_is_not_json_is_reported_as_malformed() {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_string("<html>nope</html>"))
             .mount(&server)
             .await;
@@ -995,7 +957,7 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake_then(&server, ok_body(json!({ "torrents": "not a list" }))).await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(matches!(err, ClientError::Malformed { .. }), "{err:?}");
         assert!(err.to_string().contains("torrent-get"), "{err}");
     }
@@ -1031,21 +993,17 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-add"))
+        after_handshake()
+            .and(body_string_contains("torrent-add"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-duplicate": { "id": 7, "hashString": "abc123" } }),
             )))
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)

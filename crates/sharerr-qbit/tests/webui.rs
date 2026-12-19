@@ -7,20 +7,19 @@
 // In a test, a panic on an unexpected value *is* the assertion.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
+use common::{client, client_at};
 use secrecy::SecretString;
 use serde_json::json;
 use sharerr_client::TorrentClient;
 use sharerr_qbit::{AddRequest, QbitClient, QbitError};
 use sharerr_testkit::mock::{
-    QBIT_API_KEY as API_KEY, base_url, body_text, mount_ok, multipart_field, requests_to,
+    QBIT_API_KEY as API_KEY, body_text, mount_ok, multipart_field, requests_to,
 };
 use url::Url;
 use wiremock::matchers::{body_string_contains, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-fn client(server: &MockServer) -> QbitClient {
-    QbitClient::with_api_key(&base_url(server), SecretString::from(API_KEY)).expect("client builds")
-}
 
 // --------------------------------------------------------------- auth
 
@@ -123,12 +122,7 @@ async fn a_long_non_ascii_body_does_not_panic() {
 
 #[tokio::test]
 async fn an_unreachable_host_is_reported_as_such() {
-    let base = Url::parse(&format!(
-        "http://127.0.0.1:{}",
-        sharerr_testkit::net::closed_port()
-    ))
-    .unwrap();
-    let qbit = QbitClient::with_api_key(&base, SecretString::from(API_KEY)).unwrap();
+    let qbit = client_at(&sharerr_testkit::net::closed_url());
 
     let err = qbit.version().await.unwrap_err();
     assert!(err.is_unreachable(), "got {err:?}");

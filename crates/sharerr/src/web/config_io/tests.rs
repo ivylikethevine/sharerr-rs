@@ -127,16 +127,8 @@ fn path_map_is_replaced_wholesale_and_an_empty_list_removes_it() {
     let mut file = doc("[[path_map]]\narr = \"/old\"\nsharerr = \"/stale\"\n");
 
     let mappings = parse_path_map(&[
-        (
-            "/tv".to_owned(),
-            "/media/tv".to_owned(),
-            "/downloads/tv".to_owned(),
-        ),
-        (
-            "/movies".to_owned(),
-            "/media/movies".to_owned(),
-            String::new(),
-        ),
+        ("/tv", "/media/tv", "/downloads/tv"),
+        ("/movies", "/media/movies", ""),
     ])
     .unwrap();
     file.set_path_map(&mappings);
@@ -164,9 +156,9 @@ fn library_rows_round_trip_and_reject_a_bad_kind() {
     let mut file = doc("[[library]]\npath = \"/stale\"\nkind = \"movie\"\n");
 
     let libraries = parse_libraries(&[
-        ("/media/extras".to_owned(), "movie".to_owned()),
-        ("/media/tapes".to_owned(), "tv".to_owned()),
-        (String::new(), "movie".to_owned()),
+        ("/media/extras", "movie"),
+        ("/media/tapes", "tv"),
+        ("", "movie"),
     ])
     .unwrap();
     file.set_libraries(&libraries);
@@ -180,21 +172,17 @@ fn library_rows_round_trip_and_reject_a_bad_kind() {
     file.set_libraries(&[]);
     assert!(!file.to_toml().contains("library"));
 
-    let err = parse_libraries(&[("/media/x".to_owned(), "anime".to_owned())])
-        .expect_err("an unknown kind must be refused");
+    let err =
+        parse_libraries(&[("/media/x", "anime")]).expect_err("an unknown kind must be refused");
     assert!(format!("{err:#}").contains("library 1"), "{err:#}");
 }
 
 #[test]
 fn a_blank_path_map_row_is_dropped_but_a_half_filled_one_is_an_error() {
-    let dropped = parse_path_map(&[
-        ("/tv".to_owned(), "/media/tv".to_owned(), String::new()),
-        (String::new(), "  ".to_owned(), String::new()),
-    ])
-    .unwrap();
+    let dropped = parse_path_map(&[("/tv", "/media/tv", ""), ("", "  ", "")]).unwrap();
     assert_eq!(dropped.len(), 1);
 
-    let err = parse_path_map(&[("/tv".to_owned(), String::new(), String::new())])
+    let err = parse_path_map(&[("/tv", "", "")])
         .expect_err("a half-filled row is a mistake, not a deletion");
     assert!(format!("{err:#}").contains("path mapping 1"), "{err:#}");
 }
@@ -497,11 +485,8 @@ fn a_file_variable_pins_the_same_field_under_its_own_name() {
 
 #[test]
 fn library_rows_must_be_absolute_and_must_not_overlap() {
-    let rows = |paths: &[&str]| -> Vec<(String, String)> {
-        paths
-            .iter()
-            .map(|p| ((*p).to_owned(), "movie".to_owned()))
-            .collect()
+    let rows = |paths: &[&'static str]| -> Vec<(&str, &str)> {
+        paths.iter().map(|p| (*p, "movie")).collect()
     };
 
     let err = super::parse_libraries(&rows(&["relative/movies"])).unwrap_err();

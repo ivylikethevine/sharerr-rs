@@ -59,10 +59,12 @@ pub fn probe(path: &Path) -> Option<MediaMeta> {
         .and_then(|e| e.to_str())?
         .to_ascii_lowercase();
 
-    let meta = match extension.as_str() {
-        "mkv" | "webm" => matroska_meta(path),
-        "mp4" | "m4v" | "mov" => isobmff_meta(path),
-        "flac" | "mp3" | "opus" => symphonia_meta(path, &extension),
+    let backend: fn(&Path) -> Option<MediaMeta> = match extension.as_str() {
+        "mkv" | "webm" => matroska_meta,
+        "mp4" | "m4v" | "mov" => isobmff_meta,
+        "flac" => |path| symphonia_meta(path, "flac"),
+        "mp3" => |path| symphonia_meta(path, "mp3"),
+        "opus" => |path| symphonia_meta(path, "opus"),
         _ => {
             tracing::trace!(file = %path.display(), extension, "no probe backend for this container");
             return None;
@@ -73,7 +75,19 @@ pub fn probe(path: &Path) -> Option<MediaMeta> {
     // empty `MediaMeta`. Storing that would be indistinguishable from a file
     // genuinely made of nothing, and would render an item's worth of empty
     // attributes into the feed.
-    meta.filter(|m| !m.is_empty())
+    guarded(path, || backend(path)).filter(|m| !m.is_empty())
+}
+
+/// Run one backend, turning a panic into `None`: the backends parse untrusted
+/// container headers, and a panic there is a dependency's bug, not a reason
+/// to lose the file's share.
+fn guarded(path: &Path, backend: impl FnOnce() -> Option<MediaMeta>) -> Option<MediaMeta> {
+    // `AssertUnwindSafe`: nothing is shared with the backend but `path`, and a
+    // panicked call's result is discarded.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(backend)).unwrap_or_else(|_| {
+        tracing::debug!(file = %path.display(), "a probe backend panicked");
+        None
+    })
 }
 
 /// MKV and WebM, via EBML track headers.
@@ -318,6 +332,17 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn a_panicking_backend_reads_as_nothing_known() {
+        let path = Path::new("/media/a.mkv");
+        assert_eq!(guarded(path, || panic!("malformed header")), None);
+        let meta = MediaMeta {
+            video_codec: Some("x264".to_owned()),
+            ..MediaMeta::default()
+        };
+        assert_eq!(guarded(path, || Some(meta.clone())), Some(meta));
+    }
 
     #[test]
     fn channel_counts_carry_the_lfe_where_there_is_one() {

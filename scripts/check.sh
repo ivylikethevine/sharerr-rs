@@ -70,9 +70,11 @@ COVERAGE_IGNORE='(^|/)(crates/sharerr-testkit/|crates/sharerr/src/test_support\.
 node_bin=.github/node_modules/.bin
 
 # mise's bin directories for the tools it manages here, the lock's versions
-# among them, first on PATH; nothing when mise is not installed, or under
-# GitHub Actions, where setup-tools has put the lock's tools on PATH
-if [ "${GITHUB_ACTIONS:-}" != true ] && command -v mise >/dev/null 2>&1; then
+# among them, first on PATH; nothing when mise is not installed, under
+# GitHub Actions, where setup-tools has put the lock's tools on PATH, or
+# inside the mutation sandbox, whose PATH comes in already set
+if [ "${GITHUB_ACTIONS:-}" != true ] && [ -z "${MUTANTS_SANDBOX_OUTER:-}" ] &&
+  command -v mise >/dev/null 2>&1; then
   mise_bins="$(mise bin-paths 2>/dev/null | paste -sd: -)" || mise_bins=""
   [ -z "$mise_bins" ] || export PATH="$mise_bins:$PATH"
 fi
@@ -205,12 +207,92 @@ check_semver() {
 # Each copy keeps its build output inside itself: a build-dir set outside the
 # workspace (in a shared CARGO_HOME, say) is keyed by the workspace's path, so
 # every run's fresh copy would leave a few GB there that nothing removes.
+#
+# A mutant is code nobody has read: it can turn a signal's target into -1 or
+# 0, which reaches every process of the user, or a URL into one that leaves
+# the machine. So the sitting runs in a bwrap sandbox built up from the system
+# folders and the few it needs, with PID, network, IPC and user namespaces of
+# its own (bwrap brings the namespace's loopback up, which wiremock needs),
+# inside a systemd scope that caps its memory, tasks and CPU share. The
+# namespace has no route out, so the dependencies are fetched before it
+# starts. MUTANTS_MEMORY_MAX (systemd's MemoryMax=, default 75%) and
+# MUTANTS_TASKS_MAX (default 4096) change the caps.
 check_mutants() {
+  if [ -n "${MUTANTS_SANDBOX_OUTER:-}" ]; then
+    _mutants_inside
+    return
+  fi
   _need cargo-mutants || return
-  local rc=0 scratch="$root/target/mutants-tmp"
+  _need bwrap || return
+  _need systemd-run || return
+  cargo fetch --locked || return 1
+  local sandbox=() outer
+  _mutants_sandbox
+  outer="$(_namespaces)"
+  systemd-run --user --scope \
+    -p MemoryMax="${MUTANTS_MEMORY_MAX:-75%}" -p MemorySwapMax=0 \
+    -p TasksMax="${MUTANTS_TASKS_MAX:-4096}" -p CPUWeight=50 \
+    -- bwrap "${sandbox[@]}" --setenv MUTANTS_SANDBOX_OUTER "$outer" \
+    -- "$root/scripts/check.sh" mutants
+}
+
+_namespaces() {
+  echo "pid=$(readlink /proc/self/ns/pid) net=$(readlink /proc/self/ns/net)"
+}
+
+# _mutants_sandbox - bwrap's arguments into the caller's `sandbox` array. The
+# root is /usr, /etc and /sys read-only, a fresh /proc, /dev, /tmp and $HOME,
+# the toolchain and the PATH tools read-only, and the cargo home and the
+# repository read-write: cargo locks its package cache even offline. The
+# environment is cleared and only what the build needs is passed in.
+_mutants_sandbox() {
+  local cargo_home="${CARGO_HOME:-$HOME/.cargo}" rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+  local d tool var dirs=()
+  sandbox=(--unshare-all --die-with-parent --new-session --clearenv
+    --ro-bind /usr /usr --ro-bind /etc /etc --ro-bind /sys /sys
+    --proc /proc --dev /dev --tmpfs /tmp --tmpfs "$HOME")
+  for d in /bin /lib /lib64 /sbin; do
+    if [ -L "$d" ]; then
+      sandbox+=(--symlink "$(readlink "$d")" "$d")
+    elif [ -d "$d" ]; then
+      sandbox+=(--ro-bind "$d" "$d")
+    fi
+  done
+  sandbox+=(--ro-bind-try "$rustup_home" "$rustup_home" --bind-try "$cargo_home" "$cargo_home")
+  IFS=: read -ra dirs <<<"$PATH"
+  for tool in cargo-mutants cargo rustc; do
+    d="$(command -v "$tool")" && dirs+=("$(dirname "$(readlink -f "$d")")")
+  done
+  for d in "${dirs[@]}"; do
+    case "$d" in
+    "" | /bin | /sbin | /lib | /lib64 | /usr | /usr/* | "$cargo_home" | "$cargo_home"/* | "$root" | "$root"/*) ;;
+    *) [ ! -d "$d" ] || sandbox+=(--ro-bind "$d" "$d") ;;
+    esac
+  done
+  sandbox+=(--bind "$root" "$root" --chdir "$root"
+    --setenv HOME "$HOME" --setenv PATH "$PATH"
+    --setenv CARGO_HOME "$cargo_home" --setenv RUSTUP_HOME "$rustup_home"
+    --setenv MUTANTS_ARGS "${MUTANTS_ARGS:-}")
+  for var in USER LANG TERM RUSTUP_TOOLCHAIN RUSTFLAGS CARGO_INCREMENTAL CARGO_BUILD_JOBS RUST_BACKTRACE; do
+    [ -z "${!var:-}" ] || sandbox+=(--setenv "$var" "${!var}")
+  done
+}
+
+# The sitting itself, run by check_mutants inside the sandbox. It refuses
+# unless both namespaces differ from the caller's, so a sitting can never
+# run on the bare machine by this path.
+_mutants_inside() {
+  local rc=0 inner scratch="$root/target/mutants-tmp"
+  inner="$(_namespaces)"
+  echo "mutants: in $inner as pid $$; outside: $MUTANTS_SANDBOX_OUTER"
+  if [ "${inner%% *}" = "${MUTANTS_SANDBOX_OUTER%% *}" ] ||
+    [ "${inner##* }" = "${MUTANTS_SANDBOX_OUTER##* }" ]; then
+    echo "mutants: not in a PID and network namespace of its own; refusing" >&2
+    return 1
+  fi
   mkdir -p "$scratch"
   # shellcheck disable=SC2086 # MUTANTS_ARGS is flags, word-split on purpose
-  TMPDIR="$scratch" CARGO_BUILD_BUILD_DIR='{workspace-root}/target' \
+  TMPDIR="$scratch" CARGO_BUILD_BUILD_DIR='{workspace-root}/target' CARGO_NET_OFFLINE=true \
     cargo mutants ${MUTANTS_ARGS:-} || rc=$?
   # cargo-mutants exits 3 when a mutant timed out; here 3 means a skip.
   [ "$rc" -ne 3 ] || rc=1

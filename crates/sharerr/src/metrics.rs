@@ -92,7 +92,7 @@ impl MetricsSnapshot {
 /// briefly-unavailable database.
 pub(crate) async fn gather(state: &ServeState) -> MetricsSnapshot {
     let mut snapshot = MetricsSnapshot {
-        swarm: state.swarms().stats().await,
+        swarm: state.swarms().stats(),
         gluetun_tracker: state
             .gluetun_status(GluetunTarget::Tracker)
             .snapshot()
@@ -431,22 +431,48 @@ impl From<&MetricsSnapshot> for DashboardWidget {
 /// documents, because the two are indistinguishable to `try_metrics_token`
 /// and admitting on the latter would silently turn enforcement off after a
 /// transient error.
-pub(crate) struct MetricsAuth;
+pub(crate) type MetricsAuth = BearerAuth<Metrics>;
 
-impl axum::extract::FromRequestParts<Arc<ServeState>> for MetricsAuth {
+/// A surface behind a bearer token: whether it is switched on, and the token
+/// the vault holds for it.
+pub(crate) trait BearerSurface {
+    /// The surface as the refusal log names it.
+    const NAME: &'static str;
+    fn enabled(config: &sharerr_core::Config) -> bool;
+    fn token(
+        state: &ServeState,
+    ) -> impl std::future::Future<Output = Result<Option<String>, String>> + Send;
+}
+
+/// `/metrics` and the dashboard feed.
+pub(crate) enum Metrics {}
+
+impl BearerSurface for Metrics {
+    const NAME: &'static str = "/metrics";
+    fn enabled(config: &sharerr_core::Config) -> bool {
+        config.metrics.enabled
+    }
+    async fn token(state: &ServeState) -> Result<Option<String>, String> {
+        state.try_metrics_token().await
+    }
+}
+
+/// The bearer-token gate as an extractor, for each [`BearerSurface`].
+pub(crate) struct BearerAuth<S>(std::marker::PhantomData<S>);
+
+impl<S: BearerSurface> axum::extract::FromRequestParts<Arc<ServeState>> for BearerAuth<S> {
     type Rejection = Response;
 
     async fn from_request_parts(
         parts: &mut axum::http::request::Parts,
         state: &Arc<ServeState>,
     ) -> Result<Self, Self::Rejection> {
-        let enabled = state.with_config(|config| config.metrics.enabled).await;
-        if !enabled {
+        if !state.with_config(S::enabled).await {
             return Err(refused());
         }
-        let token = state.try_metrics_token().await;
-        if bearer_admitted(&parts.headers, token, "/metrics") {
-            Ok(Self)
+        let token = S::token(state).await;
+        if bearer_admitted(&parts.headers, token, S::NAME) {
+            Ok(Self(std::marker::PhantomData))
         } else {
             Err(refused())
         }

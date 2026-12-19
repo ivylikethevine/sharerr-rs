@@ -67,7 +67,7 @@
   {% call ui::doc(crate::web::docs::SUPPORTED_CLIENTS, "Which clients work") %}{% endcall %}
   {% call ui::doc(crate::web::docs::QBITTORRENT_API, "qBittorrent WebUI API") %}{% endcall %}
 </div>
-{% call ui::qbit_form(locks, master_key_present, qbit_url, qbit_api_key_set, qbit_category, qbit_tag, qbit_skip_checking, "?next=/wizard/services", false) %}{% endcall %}
+{% call ui::qbit_form(locks, master_key_present, qbit, "?next=/wizard/services", false) %}{% endcall %}
 
 <p><a class="button" href="/wizard/paths">Continue to path mappings &rarr;</a></p>
 <p class="hint"><a href="/settings">Prefer the full Settings page instead</a></p>
@@ -92,31 +92,13 @@
   {% call ui::doc(crate::web::docs::CONFIG_TRACKER, "Tracker configuration") %}{% endcall %}
   {% call ui::doc(crate::web::docs::GLUETUN_PORT_FORWARDING, "VPN port forwarding") %}{% endcall %}
 </div>
-<form method="post" action="/settings/tracker?next=/wizard/tracker" class="panel">
-  <p class="hint">
-    sharerr serves announces itself, from this instance, whichever torrent client
-    seeds. It answers only for torrents sharerr made.
-  </p>
-
-  {% call ui::text_field(locks, "tracker.advertised_host", "advertised_host", "advertised_host", "Advertised host", tracker_advertised_host, "the name or IP your friends reach you on", "", false) %}{% endcall %}
+{% call ui::tracker_form(locks, master_key_present, tracker, "?next=/wizard/tracker", false, false) %}
   <p class="hint">
     Required for peers to announce successfully. Running behind gluetun with a
     forwarded port? Configure that from the Gluetun section on Settings instead —
     it keeps this in step automatically.
   </p>
-
-  {% call ui::text_field(locks, "tracker.port", "tracker_port", "port", "Announce port", tracker_port, "default: this server's own port", "numeric", false) %}{% endcall %}
-
-  {% call ui::secret_field(master_key_present, "tracker_token", "Tracker token", "token", tracker_token_set, "clear_token", "Remove the stored token") %}{% endcall %}
-  <input type="hidden" name="advertised_url" value="{{ tracker_advertised_url }}">
-  <p class="hint">
-    Optional, but recommended: without one, every friend shares the same
-    tracker token. Generate one from the Tracker section on Settings, or paste
-    one here.
-  </p>
-
-  <button type="submit">Save</button>
-</form>
+{% endcall %}
 
 <p><a class="button" href="/wizard/done">Finish &rarr;</a></p>
 <p class="hint"><a href="/settings">Prefer the full Settings page instead</a></p>

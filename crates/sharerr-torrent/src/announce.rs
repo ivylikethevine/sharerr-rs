@@ -26,7 +26,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use sharerr_core::endpoint::is_private_ip;
-use tokio::sync::RwLock;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::bencode::{Value, write_bytes, write_int, write_len};
 
@@ -115,9 +115,9 @@ impl AnnounceRequest {
         let params = parse_query(query);
 
         let get = |key: &'static str| params.get(key).ok_or(AnnounceError::Missing(key));
-        let hash = |key: &'static str| -> Result<InfoHash, AnnounceError> {
+        let hash = |key: &'static str| -> Result<[u8; HASH_LEN], AnnounceError> {
             let raw = get(key)?;
-            InfoHash::try_from(raw.as_ref()).map_err(|_| AnnounceError::BadLength {
+            <[u8; HASH_LEN]>::try_from(raw.as_ref()).map_err(|_| AnnounceError::BadLength {
                 field: key,
                 len: raw.len(),
             })
@@ -139,7 +139,7 @@ impl AnnounceRequest {
         }
 
         Ok(Self {
-            info_hash: hash("info_hash")?,
+            info_hash: InfoHash(hash("info_hash")?),
             peer_id: hash("peer_id")?,
             port,
             left: number("left", 0)?,
@@ -181,10 +181,45 @@ impl AnnounceRequest {
     }
 }
 
-/// The 20-byte SHA-1 that identifies a torrent, and the 20 self-chosen bytes that
-/// identify a client within one swarm. Same width, entirely different things —
-/// named so the maps below say which is which.
-pub type InfoHash = [u8; HASH_LEN];
+/// The 20-byte SHA-1 that identifies a torrent: raw bytes on the wire, lowercase
+/// hex wherever sharerr stores or shows it, which is what `Display` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InfoHash([u8; HASH_LEN]);
+
+impl InfoHash {
+    pub const fn new(bytes: [u8; HASH_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Parse the hex form, the one sharerr stores and the Torznab feed
+    /// publishes.
+    pub fn from_hex(raw: &str) -> Option<Self> {
+        let mut out = [0u8; HASH_LEN];
+        hex::decode_to_slice(raw, &mut out).ok()?;
+        Some(Self(out))
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; HASH_LEN] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for InfoHash {
+    type Error = std::array::TryFromSliceError;
+
+    fn try_from(raw: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; HASH_LEN]>::try_from(raw).map(Self)
+    }
+}
+
+impl std::fmt::Display for InfoHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// The 20 self-chosen bytes that identify a client within one swarm. The
+/// same width as an [`InfoHash`] and an entirely different thing.
 type PeerId = [u8; HASH_LEN];
 
 /// One swarm: the peers currently announcing for a single torrent.
@@ -228,15 +263,33 @@ fn tally(swarm: &Swarm, now: Instant) -> (usize, usize) {
     })
 }
 
+/// One swarm's [`SwarmView`] as of `now`, or `None` with no live peer.
+fn view(info_hash: &InfoHash, swarm: &Swarm, now: Instant) -> Option<SwarmView> {
+    let peers: Vec<SocketAddr> = live(swarm, now).map(|(_, peer)| peer.addr).collect();
+    if peers.is_empty() {
+        return None;
+    }
+    let (complete, incomplete) = tally(swarm, now);
+    Some(SwarmView {
+        info_hash: *info_hash,
+        peers,
+        complete,
+        incomplete,
+    })
+}
+
 /// Every swarm this tracker is serving, keyed by info hash.
 ///
 /// In memory only. A restart loses the peer lists, and every client re-announces
 /// within one interval and repopulates them — the same tradeoff qBittorrent's own
 /// embedded tracker makes. Persisting them would mean writing on every announce to
 /// preserve state that is stale within half an hour.
+///
+/// A plain mutex: every hold is a short, synchronous pass over the map and
+/// never spans an await.
 #[derive(Debug, Default)]
 pub struct Swarms {
-    inner: RwLock<HashMap<InfoHash, Swarm>>,
+    inner: Mutex<HashMap<InfoHash, Swarm>>,
 }
 
 /// Live totals across every swarm this tracker serves right now.
@@ -308,9 +361,15 @@ pub struct AnnounceResponse {
 }
 
 impl Swarms {
+    /// The map, whatever a panicking holder left it as: every write leaves it
+    /// consistent between statements, so there is nothing to recover.
+    fn map(&self) -> MutexGuard<'_, HashMap<InfoHash, Swarm>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Record the announce and return the peers to tell this client about.
-    pub async fn announce(&self, request: &AnnounceRequest, addr: SocketAddr) -> AnnounceResponse {
-        let mut swarms = self.inner.write().await;
+    pub fn announce(&self, request: &AnnounceRequest, addr: SocketAddr) -> AnnounceResponse {
+        let mut swarms = self.map();
         let now = Instant::now();
         let swarm = swarms.entry(request.info_hash).or_default();
 
@@ -371,8 +430,8 @@ impl Swarms {
     /// Counts only peers inside their TTL — the map itself is swept lazily on
     /// announce, so entries past their TTL may still be present and must not be
     /// reported as connected.
-    pub async fn stats(&self) -> SwarmStats {
-        let swarms = self.inner.read().await;
+    pub fn stats(&self) -> SwarmStats {
+        let swarms = self.map();
         let now = Instant::now();
 
         let mut stats = SwarmStats::default();
@@ -391,48 +450,24 @@ impl Swarms {
     /// peers' raw addresses — the detail [`Self::stats`]'s totals
     /// deliberately do not carry, for a view that wants to name who is
     /// actually connected to which torrent rather than just how many.
-    pub async fn snapshots(&self) -> Vec<SwarmView> {
-        let swarms = self.inner.read().await;
+    pub fn snapshots(&self) -> Vec<SwarmView> {
+        let swarms = self.map();
         let now = Instant::now();
-
-        let mut result = Vec::new();
-        for (info_hash, swarm) in swarms.iter() {
-            let peers: Vec<SocketAddr> = live(swarm, now).map(|(_, peer)| peer.addr).collect();
-            if peers.is_empty() {
-                continue;
-            }
-            let (complete, incomplete) = tally(swarm, now);
-            result.push(SwarmView {
-                info_hash: *info_hash,
-                peers,
-                complete,
-                incomplete,
-            });
-        }
-        result
+        swarms
+            .iter()
+            .filter_map(|(info_hash, swarm)| view(info_hash, swarm, now))
+            .collect()
     }
 
     /// One swarm's [`SwarmView`], if it has a live peer right now.
-    pub async fn snapshot(&self, info_hash: &InfoHash) -> Option<SwarmView> {
-        let swarms = self.inner.read().await;
-        let swarm = swarms.get(info_hash)?;
-        let now = Instant::now();
-        let peers: Vec<SocketAddr> = live(swarm, now).map(|(_, peer)| peer.addr).collect();
-        if peers.is_empty() {
-            return None;
-        }
-        let (complete, incomplete) = tally(swarm, now);
-        Some(SwarmView {
-            info_hash: *info_hash,
-            peers,
-            complete,
-            incomplete,
-        })
+    pub fn snapshot(&self, info_hash: &InfoHash) -> Option<SwarmView> {
+        let swarms = self.map();
+        view(info_hash, swarms.get(info_hash)?, Instant::now())
     }
 
     /// Seeder and leecher counts of every swarm with a live peer right now.
-    pub async fn counts(&self) -> HashMap<InfoHash, (usize, usize)> {
-        let swarms = self.inner.read().await;
+    pub fn counts(&self) -> HashMap<InfoHash, (usize, usize)> {
+        let swarms = self.map();
         let now = Instant::now();
         swarms
             .iter()
@@ -442,8 +477,8 @@ impl Swarms {
     }
 
     /// Seeder and leecher counts for one hash, for `/scrape`.
-    pub async fn scrape(&self, info_hash: &InfoHash) -> (usize, usize) {
-        let swarms = self.inner.read().await;
+    pub fn scrape(&self, info_hash: &InfoHash) -> (usize, usize) {
+        let swarms = self.map();
         let Some(swarm) = swarms.get(info_hash) else {
             return (0, 0);
         };
@@ -453,8 +488,8 @@ impl Swarms {
 
     /// How many swarms are currently tracked.
     #[cfg(test)]
-    async fn len(&self) -> usize {
-        self.inner.read().await.len()
+    fn len(&self) -> usize {
+        self.map().len()
     }
 }
 
@@ -542,7 +577,7 @@ pub fn scrape_bencode(files: &[(InfoHash, usize, usize)]) -> Vec<u8> {
             (b"downloaded".to_vec(), count(*complete)),
             (b"incomplete".to_vec(), count(*incomplete)),
         ]);
-        (hash.to_vec(), Value::Dict(stats))
+        (hash.as_bytes().to_vec(), Value::Dict(stats))
     });
     let files = Value::Dict(entries.collect());
     Value::Dict(BTreeMap::from([(b"files".to_vec(), files)])).encode()
@@ -557,11 +592,30 @@ fn put_int(out: &mut Vec<u8>, key: &str, value: i64) {
 // Query parsing
 // ---------------------------------------------------------------------------
 
+/// Why a `/scrape` query names no torrent to look up.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ScrapeError {
+    /// A scrape with no `info_hash` means "tell me about everything you
+    /// have", which this tracker does not answer: it would enumerate the whole
+    /// library to anyone who found the port.
+    #[error("this tracker only scrapes specific torrents")]
+    NoInfoHash,
+    #[error("info_hash must be exactly {HASH_LEN} bytes")]
+    BadLength,
+}
+
+/// The one torrent a `/scrape` query (everything after `?`, as bytes) names.
+pub fn parse_scrape(query: &[u8]) -> Result<InfoHash, ScrapeError> {
+    let params = parse_query(query);
+    let raw = params.get("info_hash").ok_or(ScrapeError::NoInfoHash)?;
+    InfoHash::try_from(raw.as_ref()).map_err(|_| ScrapeError::BadLength)
+}
+
 /// Split a query string into percent-decoded byte values.
 ///
 /// Last value wins for a repeated key, matching every other tracker. Keys are
 /// compared as UTF-8 because they always are; values never are.
-pub fn parse_query(query: &[u8]) -> HashMap<&str, Cow<'_, [u8]>> {
+fn parse_query(query: &[u8]) -> HashMap<&str, Cow<'_, [u8]>> {
     let mut params = HashMap::new();
 
     for pair in query.split(|b| *b == b'&') {
@@ -605,6 +659,17 @@ fn percent_decode(raw: &[u8]) -> Cow<'_, [u8]> {
     percent_encoding::percent_decode(raw).into()
 }
 
+/// RFC 3986 percent-encoding of everything but the unreserved characters, as a
+/// client encodes an announce query's raw bytes.
+pub fn percent_encode(raw: &[u8]) -> String {
+    const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+        .remove(b'-')
+        .remove(b'.')
+        .remove(b'_')
+        .remove(b'~');
+    percent_encoding::percent_encode(raw, RESERVED).to_string()
+}
+
 /// Append one peer in BEP 23/7 compact form: address octets then a big-endian
 /// port, 6 bytes for IPv4 and 18 for IPv6. The caller keeps the families apart
 /// — `peers` and `peers6` are separate keys — and writes the length prefix.
@@ -616,42 +681,19 @@ fn pack_compact(out: &mut Vec<u8>, addr: &SocketAddr) {
     out.extend_from_slice(&addr.port().to_be_bytes());
 }
 
-/// Parse a hex info hash — the form sharerr stores and the Torznab feed publishes.
-pub fn info_hash_from_hex(raw: &str) -> Option<InfoHash> {
-    let mut out = [0u8; HASH_LEN];
-    hex::decode_to_slice(raw, &mut out).ok()?;
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-    use std::fmt::Write as _;
-
     use super::*;
 
-    /// Percent-encode raw bytes the way a client would — the inverse of
-    /// [`percent_decode`]. Lives here because only these tests need it: they build
-    /// realistic queries rather than pasting pre-encoded strings, which is what
-    /// makes the round trip through the decoder worth asserting.
-    fn percent_encode(raw: &[u8]) -> String {
-        let mut out = String::with_capacity(raw.len() * 3);
-        for byte in raw {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    out.push(*byte as char);
-                }
-                _ => {
-                    let _ = write!(out, "%{byte:02x}");
-                }
-            }
-        }
-        out
+    /// Twenty copies of `seed`, for an info hash or a peer id.
+    fn hash(seed: u8) -> [u8; HASH_LEN] {
+        [seed; HASH_LEN]
     }
 
-    fn hash(seed: u8) -> InfoHash {
-        [seed; HASH_LEN]
+    fn info_hash(seed: u8) -> InfoHash {
+        InfoHash(hash(seed))
     }
 
     /// A realistic query: the two 20-byte fields percent-encoded, everything else
@@ -674,7 +716,7 @@ mod tests {
 
         let request = AnnounceRequest::parse(&query(info_hash, peer_id, "")).unwrap();
 
-        assert_eq!(request.info_hash, info_hash);
+        assert_eq!(request.info_hash, InfoHash(info_hash));
         assert_eq!(request.peer_id, peer_id);
         assert_eq!(request.port, 6881);
         assert!(request.compact);
@@ -748,11 +790,11 @@ mod tests {
         let a: SocketAddr = "203.0.113.5:6881".parse().unwrap();
         let b: SocketAddr = "203.0.113.6:6882".parse().unwrap();
 
-        let first = swarms.announce(&seeder, a).await;
+        let first = swarms.announce(&seeder, a);
         assert!(first.peers.is_empty(), "nobody else is here yet");
         assert_eq!((first.complete, first.incomplete), (1, 0));
 
-        let second = swarms.announce(&leecher, b).await;
+        let second = swarms.announce(&leecher, b);
         assert_eq!(
             second.peers,
             vec![a],
@@ -767,8 +809,8 @@ mod tests {
         let request = AnnounceRequest::parse(&query(hash(9), hash(1), "")).unwrap();
         let addr: SocketAddr = "203.0.113.5:6881".parse().unwrap();
 
-        swarms.announce(&request, addr).await;
-        let again = swarms.announce(&request, addr).await;
+        swarms.announce(&request, addr);
+        let again = swarms.announce(&request, addr);
 
         assert!(again.peers.is_empty(), "got its own address back");
         assert_eq!(again.complete, 1, "and it is still counted once");
@@ -780,18 +822,14 @@ mod tests {
         let one = AnnounceRequest::parse(&query(hash(1), hash(1), "")).unwrap();
         let two = AnnounceRequest::parse(&query(hash(2), hash(2), "")).unwrap();
 
-        swarms
-            .announce(&one, "203.0.113.1:6881".parse().unwrap())
-            .await;
-        let other = swarms
-            .announce(&two, "203.0.113.2:6881".parse().unwrap())
-            .await;
+        swarms.announce(&one, "203.0.113.1:6881".parse().unwrap());
+        let other = swarms.announce(&two, "203.0.113.2:6881".parse().unwrap());
 
         assert!(
             other.peers.is_empty(),
             "a different torrent is a different swarm"
         );
-        assert_eq!(swarms.len().await, 2);
+        assert_eq!(swarms.len(), 2);
     }
 
     #[tokio::test]
@@ -799,15 +837,15 @@ mod tests {
         let swarms = Swarms::default();
         let addr: SocketAddr = "203.0.113.5:6881".parse().unwrap();
         let start = AnnounceRequest::parse(&query(hash(9), hash(1), "")).unwrap();
-        swarms.announce(&start, addr).await;
-        assert_eq!(swarms.len().await, 1);
+        swarms.announce(&start, addr);
+        assert_eq!(swarms.len(), 1);
 
         let stop = AnnounceRequest::parse(&query(hash(9), hash(1), "&event=stopped")).unwrap();
-        let response = swarms.announce(&stop, addr).await;
+        let response = swarms.announce(&stop, addr);
 
         assert_eq!((response.complete, response.incomplete), (0, 0));
         assert_eq!(
-            swarms.len().await,
+            swarms.len(),
             0,
             "an emptied swarm must be dropped, or the map grows forever"
         );
@@ -827,14 +865,14 @@ mod tests {
             r
         };
 
-        let first = swarms.announce(&announce(500, 4_000, ""), addr).await;
+        let first = swarms.announce(&announce(500, 4_000, ""), addr);
         assert_eq!(
             first.transferred,
             Transfer::default(),
             "a first announce says nothing about what was counted before a restart"
         );
 
-        let grew = swarms.announce(&announce(600, 9_000, ""), addr).await;
+        let grew = swarms.announce(&announce(600, 9_000, ""), addr);
         assert_eq!(
             grew.transferred,
             Transfer {
@@ -844,13 +882,13 @@ mod tests {
         );
         assert!(!grew.transferred.is_empty());
 
-        let same = swarms.announce(&announce(600, 9_000, ""), addr).await;
+        let same = swarms.announce(&announce(600, 9_000, ""), addr);
         assert!(
             same.transferred.is_empty(),
             "nothing moved, nothing counted"
         );
 
-        let reset = swarms.announce(&announce(0, 250, ""), addr).await;
+        let reset = swarms.announce(&announce(0, 250, ""), addr);
         assert_eq!(
             reset.transferred,
             Transfer {
@@ -860,9 +898,7 @@ mod tests {
             "a counter that went backwards restarted at zero, so its value is all new"
         );
 
-        let stopped = swarms
-            .announce(&announce(10, 300, "&event=stopped"), addr)
-            .await;
+        let stopped = swarms.announce(&announce(10, 300, "&event=stopped"), addr);
         assert_eq!(
             stopped.transferred,
             Transfer {
@@ -871,7 +907,7 @@ mod tests {
             },
             "a stopped announce settles the final figures before the peer is dropped"
         );
-        assert_eq!(swarms.len().await, 0);
+        assert_eq!(swarms.len(), 0);
     }
 
     #[test]
@@ -906,16 +942,12 @@ mod tests {
         let mut leecher = AnnounceRequest::parse(&query(hash(9), hash(2), "")).unwrap();
         leecher.left = 500;
 
-        swarms
-            .announce(&seeder, "203.0.113.1:6881".parse().unwrap())
-            .await;
-        swarms
-            .announce(&leecher, "203.0.113.2:6881".parse().unwrap())
-            .await;
+        swarms.announce(&seeder, "203.0.113.1:6881".parse().unwrap());
+        swarms.announce(&leecher, "203.0.113.2:6881".parse().unwrap());
 
-        assert_eq!(swarms.scrape(&hash(9)).await, (1, 1));
+        assert_eq!(swarms.scrape(&info_hash(9)), (1, 1));
         assert_eq!(
-            swarms.scrape(&hash(8)).await,
+            swarms.scrape(&info_hash(8)),
             (0, 0),
             "unknown hash is empty, not an error"
         );
@@ -995,7 +1027,7 @@ mod tests {
 
     #[test]
     fn scrape_encodes_each_file_under_its_raw_hash() {
-        let encoded = scrape_bencode(&[(hash(0x41), 2, 1)]);
+        let encoded = scrape_bencode(&[(info_hash(0x41), 2, 1)]);
         let text = String::from_utf8_lossy(&encoded).into_owned();
         assert!(
             text.starts_with("d5:filesd20:AAAAAAAAAAAAAAAAAAAAd"),
@@ -1027,11 +1059,33 @@ mod tests {
 
     #[test]
     fn hex_info_hashes_convert_both_ways() {
-        let raw = hash(0xab);
         let hex = "ab".repeat(20);
-        assert_eq!(info_hash_from_hex(&hex), Some(raw));
-        assert_eq!(info_hash_from_hex("abc"), None, "wrong length");
-        assert_eq!(info_hash_from_hex(&"zz".repeat(20)), None, "not hex");
+        assert_eq!(InfoHash::from_hex(&hex), Some(info_hash(0xab)));
+        assert_eq!(info_hash(0xab).to_string(), hex);
+        assert_eq!(
+            InfoHash::from_hex(&hex.to_uppercase()),
+            Some(info_hash(0xab)),
+            "either case"
+        );
+        assert_eq!(InfoHash::from_hex("abc"), None, "wrong length");
+        assert_eq!(InfoHash::from_hex(&"zz".repeat(20)), None, "not hex");
+    }
+
+    /// A scrape names one torrent by its raw bytes; none, or the wrong width,
+    /// is refused rather than answered for everything.
+    #[test]
+    fn a_scrape_names_exactly_one_raw_info_hash() {
+        let query = format!("info_hash={}", percent_encode(&hash(0xff)));
+        assert_eq!(parse_scrape(query.as_bytes()), Ok(info_hash(0xff)));
+        assert_eq!(parse_scrape(b""), Err(ScrapeError::NoInfoHash));
+        assert_eq!(
+            parse_scrape(b"info_hash=short"),
+            Err(ScrapeError::BadLength)
+        );
+        assert_eq!(
+            ScrapeError::BadLength.to_string(),
+            "info_hash must be exactly 20 bytes"
+        );
     }
 
     #[test]
@@ -1071,33 +1125,27 @@ mod tests {
         let mut leecher = AnnounceRequest::parse(&query(hash(9), hash(2), "")).unwrap();
         leecher.left = 10;
         let elsewhere = AnnounceRequest::parse(&query(hash(8), hash(3), "")).unwrap();
-        swarms
-            .announce(&seeder, "203.0.113.1:6881".parse().unwrap())
-            .await;
-        swarms
-            .announce(&leecher, "203.0.113.2:6881".parse().unwrap())
-            .await;
-        swarms
-            .announce(&elsewhere, "203.0.113.3:6881".parse().unwrap())
-            .await;
+        swarms.announce(&seeder, "203.0.113.1:6881".parse().unwrap());
+        swarms.announce(&leecher, "203.0.113.2:6881".parse().unwrap());
+        swarms.announce(&elsewhere, "203.0.113.3:6881".parse().unwrap());
 
         assert_eq!(
-            swarms.stats().await,
+            swarms.stats(),
             SwarmStats {
                 swarms: 2,
                 peers: 3,
                 seeders: 2
             }
         );
-        assert_eq!(swarms.snapshots().await.len(), 2);
+        assert_eq!(swarms.snapshots().len(), 2);
 
-        let view = swarms.snapshot(&seeder.info_hash).await.unwrap();
+        let view = swarms.snapshot(&seeder.info_hash).unwrap();
         assert_eq!(
             (view.complete, view.incomplete, view.peers.len()),
             (1, 1, 2)
         );
-        assert!(swarms.snapshot(&[0; 20]).await.is_none());
-        let counts = swarms.counts().await;
+        assert!(swarms.snapshot(&info_hash(0)).is_none());
+        let counts = swarms.counts();
         assert_eq!(counts.len(), 2);
         assert_eq!(counts.get(&seeder.info_hash), Some(&(1, 1)));
     }

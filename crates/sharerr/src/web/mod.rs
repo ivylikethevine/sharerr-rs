@@ -156,11 +156,8 @@ pub fn routes(serve: Arc<ServeState>) -> Router {
             "/peers/{id}/guide",
             get(peers::guide).post(peers::guide_with_key),
         )
-        .route("/wizard", get(wizard::welcome))
-        .route("/wizard/services", get(wizard::services))
-        .route("/wizard/paths", get(wizard::paths))
-        .route("/wizard/tracker", get(wizard::tracker))
-        .route("/wizard/done", get(wizard::done))
+        .route("/wizard", get(wizard::show))
+        .route("/wizard/{step}", get(wizard::show))
         .route("/settings", get(settings::page))
         .route("/settings/general", post(settings::save_general))
         .route("/settings/arr/{source}", post(settings::save_arr))
@@ -197,7 +194,7 @@ pub fn routes(serve: Arc<ServeState>) -> Router {
         .route("/settings/config/export", get(settings::export_config))
         .route("/settings/config/import", post(settings::import_config))
         .route(
-            "/settings/generate/{field}",
+            "/settings/generate/tracker",
             post(settings::generate_secret),
         )
         .route("/settings/test/{service}", post(probe::test))
@@ -1242,7 +1239,7 @@ mod tests {
     async fn a_live_swarm_has_no_quiet_since() {
         let (_dir, serve) = unconfigured();
         let request = sharerr_torrent::AnnounceRequest {
-            info_hash: [7; 20],
+            info_hash: sharerr_torrent::InfoHash::new([7; 20]),
             peer_id: [1; 20],
             port: 6881,
             left: 0,
@@ -1255,8 +1252,7 @@ mod tests {
         };
         serve
             .swarms()
-            .announce(&request, "203.0.113.5:6881".parse().unwrap())
-            .await;
+            .announce(&request, "203.0.113.5:6881".parse().unwrap());
 
         let glance = glance(&web_state(serve), None).await.unwrap();
         assert_eq!(glance.swarm_peers, 1);

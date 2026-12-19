@@ -79,6 +79,20 @@ impl RtorrentClient {
     }
 }
 
+/// A torrent's content path: `d.base_path` while it is open, which rTorrent
+/// leaves empty while it is closed. Then a multi-file torrent's
+/// `d.directory` is its content directory already, and a single file sits
+/// in it under the torrent's name.
+fn content_path(base_path: String, directory: &str, name: &str, multi_file: bool) -> String {
+    if !base_path.is_empty() {
+        base_path
+    } else if multi_file {
+        directory.to_owned()
+    } else {
+        sharerr_client::content_path(directory, name)
+    }
+}
+
 #[async_trait]
 impl TorrentClient for RtorrentClient {
     fn kind(&self) -> ClientKind {
@@ -92,7 +106,7 @@ impl TorrentClient for RtorrentClient {
         self.call_str("system.client_version", &[]).await
     }
 
-    async fn list(&self, category: Option<&str>) -> Result<Vec<TorrentSummary>> {
+    async fn list(&self) -> Result<Vec<TorrentSummary>> {
         let rows = self
             .call_multi(
                 "d.multicall2",
@@ -109,7 +123,7 @@ impl TorrentClient for RtorrentClient {
                     Param::Str("d.name="),
                     Param::Str("d.directory="),
                     Param::Str("d.base_path="),
-                    Param::Str("d.custom1="),
+                    Param::Str("d.is_multi_file="),
                     Param::Str("d.complete="),
                     Param::Str("d.is_active="),
                     Param::Str("d.ratio="),
@@ -124,29 +138,28 @@ impl TorrentClient for RtorrentClient {
                 name,
                 directory,
                 base_path,
-                custom1,
+                multi_file,
                 complete,
                 active,
                 ratio,
             ] = take("d.multicall2", row)?;
 
-            if let Some(wanted) = category
-                && as_str(&custom1) != wanted
-            {
-                continue;
-            }
-            let tag = into_string(custom1);
-
+            let name = into_string(name);
+            let directory = into_string(directory);
+            let content_path = content_path(
+                into_string(base_path),
+                &directory,
+                &name,
+                as_bool(&multi_file),
+            );
             out.push(TorrentSummary {
                 hash: as_str(&hash).to_ascii_lowercase(),
-                name: into_string(name),
-                save_path: into_string(directory),
-                content_path: into_string(base_path),
-                category: category.unwrap_or_default().to_owned(),
+                name,
+                save_path: directory,
+                content_path,
                 is_seeding: as_bool(&complete) && as_bool(&active),
                 // Stopped and paused downloads are both inactive.
                 is_stopped: !as_bool(&active),
-                tags: sharerr_client::single_tag(tag),
                 // `d.ratio=` reports the up/down ratio scaled by 1000 (rTorrent's
                 // XML-RPC has no float type), e.g. `1850` means a ratio of 1.85.
                 ratio: Some(as_u64(&ratio) as f64 / 1000.0),
@@ -213,14 +226,9 @@ impl TorrentClient for RtorrentClient {
             commands.push(format!("d.custom1.set={}", quote_command_arg(tag)));
         }
 
-        let method = if request.stopped {
-            "load.raw"
-        } else {
-            "load.raw_start"
-        };
         let mut params = vec![Param::Str(""), Param::Base64(request.data)];
         params.extend(commands.iter().map(|c| Param::Str(c.as_str())));
-        self.call(method, &params).await?;
+        self.call("load.raw_start", &params).await?;
 
         // Using `request.info_hash` rather than asking rTorrent which
         // torrent it loaded last avoids a race: `load.raw_start` loads
@@ -230,13 +238,14 @@ impl TorrentClient for RtorrentClient {
         self.set_limits(request.info_hash, &request.limits).await
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
-        // Re-defining the hash-named throttle at the new rate is how a
-        // changed cap reaches a download already assigned to it.
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
+        // Re-defining each hash-named throttle at the new rate is how a
+        // changed cap reaches a download already assigned to it; one throttle
+        // per torrent, so one call per torrent.
         if let Some(kib) = limits.upload_limit_kib {
-            let hash = hash.to_ascii_lowercase();
-            self.throttle(&hash, kib).await?;
-            tracing::info!(hash, kib, "applied the configured upload cap");
+            for hash in hashes {
+                self.throttle(&hash.to_ascii_lowercase(), kib).await?;
+            }
         }
         if limits.ratio_limit.is_some() {
             // No native per-torrent ratio limit: see the module docs.
@@ -313,9 +322,12 @@ mod tests {
     use super::*;
 
     fn client(server: &MockServer) -> RtorrentClient {
-        let endpoint = sharerr_testkit::mock::base_url(server);
+        client_at(&sharerr_testkit::mock::base_url(server))
+    }
+
+    fn client_at(endpoint: &Url) -> RtorrentClient {
         let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        RtorrentClient::new(&endpoint, &user, SecretString::from(pw)).unwrap()
+        RtorrentClient::new(endpoint, &user, SecretString::from(pw)).unwrap()
     }
 
     fn scalar_response(inner: &str) -> String {
@@ -324,11 +336,31 @@ mod tests {
         )
     }
 
+    /// A 200 carrying `body`.
+    fn xml_ok(body: impl Into<String>) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(body)
+    }
+
     /// The reply every mocked call in this module answers with when the test
     /// does not care about the return value — rTorrent's own shape for a
     /// scalar `<i8>0</i8>`.
     fn scalar_ok() -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_string(scalar_response("<i8>0</i8>"))
+        xml_ok(scalar_response("<i8>0</i8>"))
+    }
+
+    /// One successful `system.multicall` row: the call's `<i8>0</i8>` wrapped
+    /// in the one-element array the extension puts around every return value.
+    const ROW_OK: &str = "<value><array><data><value><i8>0</i8></value></data></array></value>";
+
+    /// A fault struct as one `<value>`, the shape both a whole reply's
+    /// `<fault>` and a failed multicall row carry.
+    fn fault_value(message: &str) -> String {
+        format!(
+            "<value><struct>\
+             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
+             <member><name>faultString</name><value><string>{message}</string></value></member>\
+             </struct></value>"
+        )
     }
 
     /// Answer every POST with `response`, unconditionally. A test that routes
@@ -344,27 +376,20 @@ mod tests {
     /// array of one-element arrays, each wrapping the same `<i8>0</i8>`
     /// [`scalar_ok`] answers with for any other call in this module's tests.
     fn multicall_ok_response(n: usize) -> String {
-        let row = "<value><array><data><value><i8>0</i8></value></data></array></value>";
-        scalar_response(&format!("<array><data>{}</data></array>", row.repeat(n)))
+        scalar_response(&format!("<array><data>{}</data></array>", ROW_OK.repeat(n)))
     }
 
     fn fault_response(message: &str) -> String {
         format!(
-            "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>{message}</string></value></member>\
-             </struct></value></fault></methodResponse>"
+            "<?xml version=\"1.0\"?><methodResponse><fault>{}</fault></methodResponse>",
+            fault_value(message)
         )
     }
 
     #[tokio::test]
     async fn version_reads_the_plain_string_reply() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response("<string>0.9.8</string>")),
-        )
-        .await;
+        respond_all(&server, xml_ok(scalar_response("<string>0.9.8</string>"))).await;
 
         let version = client(&server).version().await.unwrap();
         assert_eq!(version, "0.9.8");
@@ -373,11 +398,7 @@ mod tests {
     #[tokio::test]
     async fn a_fault_response_is_reported_with_its_message() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(fault_response("method not found")),
-        )
-        .await;
+        respond_all(&server, xml_ok(fault_response("method not found"))).await;
 
         let err = client(&server).version().await.unwrap_err();
         assert!(err.to_string().contains("method not found"), "{err}");
@@ -394,24 +415,22 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_reported_as_unreachable() {
-        let endpoint = sharerr_testkit::net::closed_url();
-        // The socket is a closed port, so no request is ever built from these.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = RtorrentClient::new(&endpoint, &user, SecretString::from(pw)).unwrap();
+        let client = client_at(&sharerr_testkit::net::closed_url());
 
         let err = client.version().await.unwrap_err();
         assert!(err.is_unreachable(), "{err}");
     }
 
     /// The shape `d.multicall2` actually returns: an outer array of one inner
-    /// array per torrent. The last three cells — complete, is_active, ratio —
-    /// come back as rTorrent's own i8, not a <boolean> or <double> tag.
+    /// array per torrent. The last four cells — is_multi_file, complete,
+    /// is_active, ratio — come back as rTorrent's own i8, not a <boolean> or
+    /// <double> tag.
     fn multicall_body(rows: &[[&str; 8]]) -> String {
         let mut inner = String::new();
         for row in rows {
             inner.push_str("<value><array><data>");
             for (i, cell) in row.iter().enumerate() {
-                if i >= 5 {
+                if i >= 4 {
                     let _ = write!(inner, "<value><i8>{cell}</i8></value>");
                 } else {
                     let _ = write!(inner, "<value><string>{cell}</string></value>");
@@ -439,25 +458,25 @@ mod tests {
                 "<param><value><string></string></value></param>\
                  <param><value><string>main</string></value></param>",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(multicall_body(&[])))
+            .respond_with(xml_ok(multicall_body(&[])))
             .mount(&server)
             .await;
 
-        client(&server).list(None).await.unwrap();
+        client(&server).list().await.unwrap();
     }
 
     #[tokio::test]
-    async fn listing_maps_hash_paths_category_and_seeding_state() {
+    async fn listing_maps_hash_paths_and_seeding_state() {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(multicall_body(&[
+            xml_ok(multicall_body(&[
                 [
                     "ABCDEF",
                     "a",
                     "/downloads",
                     "/downloads/a",
-                    "sharerr",
+                    "0",
                     "1",
                     "1",
                     "1850",
@@ -467,7 +486,7 @@ mod tests {
                     "b",
                     "/downloads",
                     "/downloads/b",
-                    "other",
+                    "0",
                     "0",
                     "1",
                     "0",
@@ -477,7 +496,7 @@ mod tests {
                     "c",
                     "/downloads",
                     "/downloads/c",
-                    "other",
+                    "0",
                     "1",
                     "0",
                     "0",
@@ -486,7 +505,7 @@ mod tests {
         )
         .await;
 
-        let all = client(&server).list(None).await.unwrap();
+        let all = client(&server).list().await.unwrap();
         assert_eq!(all.len(), 3);
         assert!(
             all[2].is_stopped && !all[0].is_stopped,
@@ -504,21 +523,33 @@ mod tests {
         assert_eq!(all[0].ratio_limit, None);
     }
 
+    /// A closed torrent reports no `d.base_path`: a single file is found under
+    /// its name in `d.directory`, and a multi-file torrent's `d.directory` is
+    /// already its content directory.
     #[tokio::test]
-    async fn a_category_filter_matches_against_custom1() {
+    async fn a_closed_torrent_derives_its_content_path() {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(multicall_body(&[
-                ["aa", "a", "/d", "/d/a", "sharerr", "1", "1", "0"],
-                ["bb", "b", "/d", "/d/b", "something-else", "1", "1", "0"],
+            xml_ok(multicall_body(&[
+                ["aa", "ep.mkv", "/downloads", "", "0", "1", "0", "0"],
+                [
+                    "bb",
+                    "Season 1",
+                    "/downloads/Season 1",
+                    "",
+                    "1",
+                    "1",
+                    "0",
+                    "0",
+                ],
             ])),
         )
         .await;
 
-        let filtered = client(&server).list(Some("sharerr")).await.unwrap();
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered[0].hash, "aa");
+        let all = client(&server).list().await.unwrap();
+        assert_eq!(all[0].content_path, "/downloads/ep.mkv");
+        assert_eq!(all[1].content_path, "/downloads/Season 1");
     }
 
     /// The constraint the whole project is built around: withdrawing a share
@@ -603,35 +634,13 @@ mod tests {
         assert!(body.contains("d.custom1.set=&quot;shared&quot;"), "{body}");
     }
 
-    #[tokio::test]
-    async fn a_stopped_add_uses_load_raw_without_start() {
-        let server = MockServer::start().await;
-        respond_all(&server, scalar_ok()).await;
-
-        let data = b"x";
-        let request = AddRequest::new(data, "abc123", "x.torrent", "/downloads").stopped(true);
-        client(&server).add(&request).await.unwrap();
-
-        let requests = server.received_requests().await.unwrap();
-        let body = sharerr_testkit::mock::body_text(requests.last().unwrap());
-        assert!(body.contains("<methodName>load.raw</methodName>"), "{body}");
-        assert!(
-            !body.contains("<methodName>load.raw_start</methodName>"),
-            "{body}"
-        );
-    }
-
     /// On rTorrent the replacing and adding forms are the same call, because
     /// insert is the only one there is — so pointing `add_trackers` at a
     /// torrent sharerr did not create is safe here for free.
     #[tokio::test]
     async fn add_trackers_inserts_the_same_way_set_trackers_does() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(1)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(1))).await;
 
         client(&server)
             .add_trackers("aabbcc", &urls(&["http://sharerr.example/announce"]))
@@ -653,11 +662,7 @@ mod tests {
     #[tokio::test]
     async fn set_trackers_inserts_a_new_tier_for_each_url() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         client(&server)
             .set_trackers(
@@ -699,16 +704,11 @@ mod tests {
     #[tokio::test]
     async fn a_fault_inside_a_batched_call_is_reported() {
         let server = MockServer::start().await;
-        let body = scalar_response(
-            "<array><data>\
-             <value><array><data><value><i8>0</i8></value></data></array></value>\
-             <value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>no such download</string></value></member>\
-             </struct></value>\
-             </data></array>",
-        );
-        respond_all(&server, ResponseTemplate::new(200).set_body_string(body)).await;
+        let body = scalar_response(&format!(
+            "<array><data>{ROW_OK}{}</data></array>",
+            fault_value("no such download")
+        ));
+        respond_all(&server, xml_ok(body)).await;
 
         let err = client(&server)
             .set_trackers(
@@ -777,8 +777,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200)
-                .set_body_string(scalar_response("<array><data></data></array>")),
+            xml_ok(scalar_response("<array><data></data></array>")),
         )
         .await;
 
@@ -789,13 +788,9 @@ mod tests {
     #[tokio::test]
     async fn call_multi_rejects_a_non_array_top_level_reply() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response("<string>oops</string>")),
-        )
-        .await;
+        respond_all(&server, xml_ok(scalar_response("<string>oops</string>"))).await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(
             err.to_string().contains("expected an array of arrays"),
             "{err}"
@@ -808,13 +803,13 @@ mod tests {
         // One outer array containing a bare string instead of a per-torrent array.
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data><value><string>not-a-row</string></value></data></array>",
             )),
         )
         .await;
 
-        let err = client(&server).list(None).await.unwrap_err();
+        let err = client(&server).list().await.unwrap_err();
         assert!(err.to_string().contains("expected a row array"), "{err}");
     }
 
@@ -823,7 +818,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data>\
                  <value><array><data>\
                  <value><string>show/episode.mkv</string></value>\
@@ -847,11 +842,7 @@ mod tests {
     #[tokio::test]
     async fn set_limits_redefines_the_throttle_or_sends_nothing() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         let client = client(&server);
         client
@@ -910,15 +901,11 @@ mod tests {
     #[tokio::test]
     async fn a_refused_throttle_definition_is_the_error_reported() {
         let server = MockServer::start().await;
-        let fault = "<value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>Invalid throttle rate</string></value></member>\
-             </struct></value>";
-        let ok = "<value><array><data><value><i8>0</i8></value></data></array></value>";
+        let fault = fault_value("Invalid throttle rate");
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(&format!(
-                "<array><data>{fault}{ok}</data></array>"
+            xml_ok(scalar_response(&format!(
+                "<array><data>{fault}{ROW_OK}</data></array>"
             ))),
         )
         .await;
@@ -951,7 +938,7 @@ mod tests {
             .and(body_string_contains(
                 "<methodName>system.multicall</methodName>",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)))
+            .respond_with(xml_ok(multicall_ok_response(2)))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1040,11 +1027,7 @@ mod tests {
     #[tokio::test]
     async fn call_batch_rejects_a_result_count_that_does_not_match_the_calls() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         let err = client(&server)
             .call_batch("d.name", &[[] as [Param<'_>; 0]])
@@ -1063,7 +1046,7 @@ mod tests {
         // multicall extension wraps every successful return value in.
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data><value><i8>0</i8></value></data></array>",
             )),
         )

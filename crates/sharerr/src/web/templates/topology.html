@@ -87,10 +87,10 @@
     </div>
     <div class="topo-legend-group">
       <span class="topo-legend-title">Lines</span>
-      <span class="topo-legend-item" title="This instance and theirs have spoken directly. Firmest."><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4"></line></svg>Direct</span>
-      <span class="topo-legend-item" title="Another friend relayed their address in a gossip exchange"><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4" stroke-dasharray="6 4"></line></svg>Gossip</span>
-      <span class="topo-legend-item" title="A lighthouse reported their address — the fallback when nobody has seen them. Least firm."><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4" stroke-dasharray="1.5 4"></line></svg>Lighthouse</span>
-      <span class="topo-legend-item" data-lane="source" title="A source hands sharerr its tagged files; the label on the sharerr–client line is how many of them resolve to a path the client can read"><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4" stroke="var(--topo-arr)"></line></svg>Source → sharerr</span>
+      {% for style in self.edge_styles() %}
+      <span class="topo-legend-item" title="{{ style.describe() }}"><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4" stroke-dasharray="{{ style.dasharray() }}"></line></svg>{{ style.label() }}</span>
+      {% endfor %}
+      <span class="topo-legend-item" data-lane="{{ Lane::Source.as_str() }}" title="A source hands sharerr its tagged files; the label on the sharerr–client line is how many of them resolve to a path the client can read"><svg class="topo-legend-line" viewBox="0 0 40 8" aria-hidden="true"><line x1="0" y1="4" x2="40" y2="4" stroke="{{ crate::web::topology::ACCENT_ARR }}"></line></svg>Source → sharerr</span>
       <span class="topo-legend-item" title="A friend's lines each land on the row they describe — indexer, client, tracker — and each is learned and dated on its own">Each line lands on its row: indexer, client, tracker</span>
     </div>
   </div>

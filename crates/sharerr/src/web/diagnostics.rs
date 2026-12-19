@@ -23,7 +23,7 @@ use super::templates::{
     DiagnosticsData, EndpointStatus, LighthouseRow, LighthouseView, RunBar, RunChart, RunRow,
     SampleRow, ServiceLine, SetupStep, SwarmBar, SwarmChart,
 };
-use crate::checks::{self, ArrOutcome, DirOutcome, QbitOutcome};
+use crate::checks::{self, ArrOutcome, ClientOutcome, DirOutcome};
 use crate::gluetun::GluetunTarget;
 
 /// How many problem paths to name before summarising the rest.
@@ -501,35 +501,32 @@ async fn torrent_client_line(
     config: &Config,
     secret: &impl Fn(&'static str) -> Result<Option<SecretString>, String>,
 ) -> ServiceLine {
-    let backend = config.torrent_backend;
-    let client = config.torrent_client_for(backend);
-    let credential = checks::resolve_torrent_credential(&client, secret);
-    let outcome = checks::check_qbit(backend, client.url, client.login, credential).await;
+    let outcome = checks::probe_torrent_client(config, config.torrent_backend, secret).await;
 
     let (message, ok) = match outcome {
-        QbitOutcome::Ready { version, kind, .. } => {
+        ClientOutcome::Ready { version, kind, .. } => {
             (format!("{kind} v{version} — reachable"), true)
         }
-        QbitOutcome::NoCredential => (
+        ClientOutcome::NoCredential => (
             "no credential stored — save one under Settings".to_owned(),
             false,
         ),
-        QbitOutcome::CredentialUnreadable(reason) => {
+        ClientOutcome::CredentialUnreadable(reason) => {
             (format!("credential unreadable: {reason}"), false)
         }
-        QbitOutcome::BadUrl(reason) => (format!("misconfigured: {reason}"), false),
-        QbitOutcome::Unreachable(reason) => (format!("could not reach it: {reason}"), false),
-        QbitOutcome::AuthRejected => (
+        ClientOutcome::BadUrl(reason) => (format!("misconfigured: {reason}"), false),
+        ClientOutcome::Unreachable(reason) => (format!("could not reach it: {reason}"), false),
+        ClientOutcome::AuthRejected => (
             "reachable, but it rejected the credential".to_owned(),
             false,
         ),
-        QbitOutcome::Failed(reason) => (format!("failed: {reason}"), false),
+        ClientOutcome::Failed(reason) => (format!("failed: {reason}"), false),
     };
     ServiceLine {
         name: "Torrent client".to_owned(),
         message,
         ok,
-        url: client.url.to_string(),
+        url: config.torrent_client().url.to_string(),
     }
 }
 

@@ -639,8 +639,10 @@ async fn logout_clears_both_the_session_and_the_cookie() {
 #[tokio::test]
 async fn change_password_without_a_session_bounces_to_login() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
+    // Let in by a forward-auth proxy, with no sharerr session.
     let response = change_password(
         State(web_state(serve)),
+        Extension(SignedIn(None)),
         CookieJar::new(),
         Form(ChangePasswordForm {
             current_password: fresh_password(),
@@ -665,6 +667,7 @@ async fn change_password_rejects_the_wrong_current_password() {
     let new_password = fresh_password();
     let response = change_password(
         State(state),
+        operator(),
         jar,
         Form(ChangePasswordForm {
             current_password: fresh_password(),
@@ -695,6 +698,7 @@ async fn change_password_succeeds_and_revokes_every_other_session() {
     let new_password = fresh_password();
     let response = change_password(
         State(state.clone()),
+        operator(),
         jar,
         Form(ChangePasswordForm {
             current_password,
@@ -748,6 +752,11 @@ async fn web_state_with_closed_store() -> (tempfile::TempDir, WebState) {
 async fn signed_in(state: &WebState) -> CookieJar {
     let token = state.sessions.create("operator").await.unwrap();
     CookieJar::new().add(session_cookie(token, false))
+}
+
+/// What `require_auth` hands a handler for an `operator` session.
+fn operator() -> Extension<SignedIn> {
+    Extension(SignedIn(Some("operator".to_owned())))
 }
 
 fn setup_form(password: &str) -> Form<SetupForm> {
@@ -812,6 +821,7 @@ async fn every_account_form_answers_503_when_the_store_will_not_open() {
     let jar = signed_in(&state).await;
     let response = change_password(
         State(state),
+        operator(),
         jar,
         change_form(&password, &password, &password),
     )
@@ -849,6 +859,7 @@ async fn every_account_form_answers_500_when_the_store_stops_answering() {
     let jar = signed_in(&state).await;
     let response = change_password(
         State(state),
+        operator(),
         jar,
         change_form(&password, &password, &password),
     )
@@ -866,6 +877,7 @@ async fn change_password_rejects_a_bad_new_password_before_touching_the_store() 
 
     let response = change_password(
         State(state),
+        operator(),
         jar,
         change_form(&fresh_password(), &fresh_password(), &fresh_password()),
     )
@@ -1158,7 +1170,13 @@ async fn change_password_reports_a_password_that_could_not_be_written_after_veri
     store.fail_after(1).await.unwrap();
 
     let new = fresh_password();
-    let response = change_password(State(state), jar, change_form(&current, &new, &new)).await;
+    let response = change_password(
+        State(state),
+        operator(),
+        jar,
+        change_form(&current, &new, &new),
+    )
+    .await;
 
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert!(body_of(response).await.contains("changing the password"));
@@ -1205,6 +1223,7 @@ async fn every_password_check_answers_503_when_the_hash_slots_are_all_busy() {
         store.busy_after(granted);
         let response = change_password(
             State(state),
+            operator(),
             jar,
             change_form(&current, &password, &password),
         )

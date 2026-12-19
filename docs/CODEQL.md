@@ -1,19 +1,47 @@
 # CodeQL findings
 
-The durable record of CodeQL findings that were resolved by something other
-than an obvious fix: what the query flagged, why, and what changed in
-response. CodeQL has no in-source suppression, so a finding is either fixed
-or dismissed in the Security tab, and in both cases the reasoning lives here
-rather than in a comment the query cannot read. How CodeQL runs, in CI and
-locally, is in [`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs); what is in
-and out of scope for a security report is in [`SECURITY.md`](SECURITY.md).
+How a CodeQL finding is handled, and the durable record of those resolved by
+something other than an obvious fix: what the query flagged, why, and what
+changed in response. Which workflow runs CodeQL is in
+[`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs); what is in and out of scope
+for a security report is in [`SECURITY.md`](SECURITY.md).
 
 ## Contents
 
+- [How a finding is handled](#how-a-finding-is-handled)
 - [Path injection on the config path](#path-injection-on-the-config-path)
 - [Cleartext logging of vault key names](#cleartext-logging-of-vault-key-names)
 - [Insecure cookie on the session cookie](#insecure-cookie-on-the-session-cookie)
 - [Unsafe deserialization in the *arr webhook](#unsafe-deserialization-in-the-arr-webhook)
+
+## How a finding is handled
+
+**There is no in-source suppression.** A `// codeql[...]` or `// lgtm[...]`
+comment does nothing. A finding is either fixed so the flagged value no longer
+exists (`sharerr_testkit::mock::rpc_credentials` replaced hard-coded Basic
+Auth literals across two test suites) or dismissed in the Security tab, with
+its reason recorded on this page; the
+[path-injection entry](#path-injection-on-the-config-path) is the model. A
+dismissal is bound to the flagged line's fingerprint: moving the line to
+another file brings the finding back as new.
+
+**A pull request's CodeQL check shows only alerts on lines its diff
+touched.** A full run shows findings no pull request ever did, most of them
+test literals or redaction-proving `Debug` prints that the Rust queries read
+as a secret reaching a sink. Before treating a "cleartext logging" or
+"hard-coded cryptographic value" finding as new behaviour, check whether the
+flagged line predates the change.
+
+**`./scripts/run_codeql.sh` runs the CI analysis locally** (a one-time CLI
+download; the script's header says from where). It is slow, so not part of
+`scripts/check.sh`; run it before pushing anything that touches crypto,
+secret handling or a workflow file. It needs the toolchain's `rust-src`
+component, without which every `format!`, `assert!` and `panic!` fails to
+expand and the report reads clean whatever the tree holds; the script refuses
+to run without it, and `SKIP_RUST_SRC_CHECK=1` overrides that at the cost of
+a result that means nothing. Even a healthy run models `log::`, `println!`
+and `panic!` as logging sinks but not `tracing::`, so a local zero is not
+evidence the Security tab is empty.
 
 ## Path injection on the config path
 
@@ -64,10 +92,11 @@ matches purely on the _identifier_ text — a field or variable name matching
 `user.?(name|id)`, `pass(word|wd|...)`, or `api.?(key|tok)` — regardless of
 what value actually flows through it. That means a rename that drops those
 substrings removes the finding with zero behaviour change, which is what
-these three fields now are: `login`, `primary_credential` and
-`fallback_credential`. The vault keys `doctor` prints are unchanged; only the
-Rust identifiers naming them moved. Kept as the record of _why_ they moved,
-should the fields' names ever look like unmotivated churn in a future diff.
+these fields now are: `login`, and `credential`, a `ClientCredential` naming
+the one vault key the backend authenticates with. The vault keys `doctor`
+prints are unchanged; only the Rust identifiers naming them moved. Kept as the
+record of _why_ they moved, should the fields' names ever look like
+unmotivated churn in a future diff.
 
 That first rename cleared two of the three findings but not the username
 one, and the reason is worth recording: the query's source is the _field
@@ -95,6 +124,13 @@ All of it renamed around the word `credential` — `credential_for`,
 `credential_key`, `fn credential`/`fn quiet_credential` — which matches none
 of the heuristic's regexes. As before, no vault key, TOML key, or printed
 message changed; only the Rust identifiers naming them moved.
+
+An **enum variant** is a source the same way. `ClientCredential`'s variants
+were `ApiKey` and `Password`, each holding a vault key name, and every
+constructor call reached the `println!` in `doctor`'s `Report::push` through
+`ClientCredential::vault_key`. They are `Bearer` and `SignIn`, after how
+each credential is sent; `TorrentCredential`, which holds the secret itself
+and never reaches a log, keeps its names.
 
 `sharerr account disable-totp` hit the same query on its one `println!`: the
 account name arrives as a `username` clap field and parameter, and both are

@@ -148,11 +148,8 @@ Vulnerabilities in a service sharerr _talks to_ (Sonarr, Radarr, qBittorrent,
 Transmission, rTorrent, Prowlarr, gluetun) belong to those projects, unless
 sharerr is misusing their API in a way that creates the exposure.
 
-**CodeQL findings** are either fixed or dismissed in the Security tab with
-a recorded reason; there is no in-source suppression. The record of each one
-resolved by more than an obvious fix (the `rust/path-injection` guard on the
-config path, and the `rust/cleartext-logging` renames in `doctor`) is
-[`CODEQL.md`](CODEQL.md).
+**CodeQL findings** are fixed or dismissed with a recorded reason, as
+[`CODEQL.md`](CODEQL.md#how-a-finding-is-handled) describes.
 
 **`RUSTSEC-2023-0071` (the `rsa` crate's Marvin Attack) is not in this
 list**, though a stale Scorecard report may claim it should be. `rsa` would
@@ -216,12 +213,8 @@ image built from whatever commit is newest on it (see
 [`docs/RELEASING.md`](RELEASING.md#between-releases-the-sha-tag)). There is no
 backporting to an older tag; "upgrade" means moving to the newest tagged
 release (or `:latest`, which tracks it). A tagged release publishes
-unattended: the `release` environment has no required reviewer, and the
-gates are enforced in CI instead (see
-[`docs/RELEASING.md`](RELEASING.md#cutting-a-release)): a `v*` tag signed by
-a key listed in `.github/allowed_signers` on `main`, the tagged commit on
-`main` with a green `ci.yml` run, and a vulnerability scan of both images
-before either is promoted.
+unattended, behind the gates in
+[`docs/RELEASING.md`](RELEASING.md#cutting-a-release).
 
 ## Reporting a vulnerability
 

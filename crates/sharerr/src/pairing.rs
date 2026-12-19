@@ -32,7 +32,7 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use sharerr_client::error_chain;
 use sharerr_core::config::secret_keys;
-use sharerr_core::endpoint::{MAX_FUTURE_SKEW_SECS, now_epoch};
+use sharerr_core::endpoint::{MAX_FUTURE_SKEW_SECS, join_path_str, now_epoch};
 
 use crate::gossip::EndpointRecord;
 use crate::state::ServeState;
@@ -174,7 +174,7 @@ fn validate_key(key: &str) -> Result<(), String> {
 /// refused on principle, then the address, then the key.
 pub async fn apply_invite(
     store: &sharerr_store::Store,
-    vault: &mut sharerr_store::Vault,
+    serve: &crate::state::ServeState,
     peer: &sharerr_store::Peer,
     invite: &Invite,
 ) -> Result<(), String> {
@@ -196,13 +196,13 @@ pub async fn apply_invite(
         Ok(false) => return Err("there is no friend with that id any more".to_owned()),
         Err(err) => return Err(format!("could not save their address: {err}")),
     }
-    vault
-        .put(
-            &secret_keys::peer_gossip_key(peer.id),
-            &secrecy::SecretString::from(invite.key.clone()),
+    serve
+        .set_outbound_key(
+            peer.id,
+            Some(secrecy::SecretString::from(invite.key.clone())),
         )
-        .map_err(|err| format!("could not store the key they issued: {err}"))?;
-    Ok(())
+        .await
+        .map_err(|err| format!("could not store the key they issued: {err}"))
 }
 
 // ---------------------------------------------------------------------------
@@ -260,10 +260,7 @@ pub async fn pair(
     let Ok(store) = state.store().await else {
         return (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response();
     };
-    let peer = match store.peer(caller.peer_id()).await {
-        Ok(Some(peer)) => peer,
-        _ => return (StatusCode::SERVICE_UNAVAILABLE, "not ready").into_response(),
-    };
+    let peer = caller.peer();
 
     // Everything that can be refused is refused before anything is written.
     if let Err(reason) = validate_url(&request.url).and_then(|()| validate_key(&request.key)) {
@@ -352,7 +349,7 @@ pub async fn pair(
 pub async fn send_pair(invite: &Invite, request: &PairRequest) -> Result<(), String> {
     let http = sharerr_client::http_client_with_timeout(Duration::from_secs(10))
         .map_err(|err| format!("could not build an HTTP client: {err}"))?;
-    let endpoint = format!("{}/api/gossip/pair", invite.url.trim_end_matches('/'));
+    let endpoint = join_path_str(&invite.url, "/api/gossip/pair");
     let response = http
         .post(&endpoint)
         .query(&[("apikey", invite.key.as_str())])
