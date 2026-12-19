@@ -54,6 +54,15 @@ impl AnnounceSet {
         &self.tiers
     }
 
+    /// This set with `upstream`'s URLs after it, one tier each. An entry that
+    /// does not parse as a URL is dropped.
+    #[must_use]
+    pub fn followed_by(&self, upstream: &[String]) -> Self {
+        let mut tiers = self.tiers.clone();
+        tiers.extend(upstream.iter().filter_map(|url| Url::parse(url).ok()));
+        Self { tiers }
+    }
+
     /// The BEP 12 announce-list — one URL per tier, in order — or `None` when
     /// only the primary exists. Clients ignore `announce` the moment a list is
     /// present, so a one-entry list would add bytes and change nothing.
@@ -187,6 +196,28 @@ mod tests {
 
     fn endpoint(raw: &str) -> Arc<AdvertisedEndpoint> {
         Arc::new(AdvertisedEndpoint::new(Some(url(raw))))
+    }
+
+    /// Upstream tiers go after ours, in order, and one that is not a URL is
+    /// dropped rather than written into a `.torrent`.
+    #[test]
+    fn followed_by_appends_upstream_tiers_after_ours() {
+        let ours = AnnounceSet::single(url("http://ours.example/announce"));
+        let set = ours.followed_by(&[
+            "http://theirs.example/announce".to_owned(),
+            "not a url".to_owned(),
+            "udp://backup.example:6969".to_owned(),
+        ]);
+        let tiers: Vec<&str> = set.tiers().iter().map(Url::as_str).collect();
+        assert_eq!(
+            tiers,
+            [
+                "http://ours.example/announce",
+                "http://theirs.example/announce",
+                "udp://backup.example:6969"
+            ]
+        );
+        assert_eq!(ours.followed_by(&[]), ours);
     }
 
     /// Existing configuration must keep producing the same URLs, so the scheme

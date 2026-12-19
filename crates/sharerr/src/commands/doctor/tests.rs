@@ -46,6 +46,43 @@ fn sonarr_vault(dir: &tempfile::TempDir) -> Vault {
     vault
 }
 
+/// Probe `kind` the way [`checks::snapshot`] does, then [`report_arr`] it.
+async fn check_arr(
+    kind: MediaSource,
+    service: &ServiceConfig,
+    config: &Config,
+    vault: Option<&Vault>,
+    fix: bool,
+    report: &mut Report,
+) -> Vec<Discovered> {
+    let outcome = match secret_keys::credential_for(kind) {
+        Some(key) => {
+            checks::check_arr(
+                kind,
+                Some(&service.url),
+                vault_secret(vault, key),
+                &config.tag,
+            )
+            .await
+        }
+        None => ArrOutcome::NotConfigured,
+    };
+    report_arr(kind, service, config, outcome, vault, fix, report).await
+}
+
+/// Scan `library`, then [`report_library`] it.
+fn check_library(
+    library: &sharerr_core::config::LibraryConfig,
+    report: &mut Report,
+) -> Vec<Discovered> {
+    report_library(library, checks::check_library(library), report)
+}
+
+/// Resolve `discovered`, then [`report_paths`] it.
+fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) {
+    report_paths(config, &checks::check_paths(config, discovered), report);
+}
+
 /// [`check_arr`] for Sonarr at `server_url`, on a default config.
 async fn arr_check(server_url: &Url, vault: &Vault, fix: bool) -> (Vec<Discovered>, Report) {
     let mut report = Report::default();
@@ -234,17 +271,18 @@ fn fix_hint_names_both_the_web_ui_and_the_cli() {
 }
 
 #[test]
-fn fail_missing_and_fail_unreadable_both_count_as_failures() {
+fn fail_missing_counts_as_a_failure() {
     let mut report = Report::default();
     fail_missing(&mut report, "sonarr.api_key");
     assert_eq!(report.failures, 1);
+}
 
-    fail_unreadable(
-        &mut report,
-        "sonarr.api_key",
-        std::io::Error::other("decryption failed"),
-    );
-    assert_eq!(report.failures, 2);
+/// With no vault there is nothing to read, and the reason says so rather
+/// than calling the key missing.
+#[test]
+fn a_secret_without_a_vault_is_skipped_not_missing() {
+    let reason = vault_secret(None, secret_keys::SONARR_API_KEY).unwrap_err();
+    assert!(reason.starts_with("skipped:"), "{reason}");
 }
 
 // ------------------------------------------------------------ check_vault
@@ -276,7 +314,8 @@ fn check_vault_opens_a_real_vault_and_reports_each_configured_key() {
             .unwrap();
 
         let mut report = Report::default();
-        let (opened, _credential) = check_vault(&config, &mut report);
+        let (opened, _credential) =
+            check_vault(&config, crate::secrets::open_vault(&config), &mut report);
 
         assert!(opened.is_some(), "the vault must open");
         // One failure, not two: qBittorrent's key was never seeded (its
@@ -1589,7 +1628,8 @@ fn check_vault_reports_a_missing_key_for_a_configured_source() {
         };
         let mut report = Report::default();
 
-        let (vault, credential) = check_vault(&config, &mut report);
+        let (vault, credential) =
+            check_vault(&config, crate::secrets::open_vault(&config), &mut report);
 
         assert!(vault.is_some(), "the vault itself opened");
         assert!(credential.is_none(), "no qBittorrent key either");

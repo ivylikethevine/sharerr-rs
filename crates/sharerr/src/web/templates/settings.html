@@ -110,11 +110,6 @@
 </form>
 {% endmacro %}
 
-{# The form body shared by both gluetun pollers — the tracker's and the
-   torrent client's own. The two callers keep their own outer wrapping (a
-   heading with a status chip vs. a folded `<details>`), since that shell
-   differs structurally rather than cosmetically; only the form itself, and
-   the handful of copy differences noted inline, are shared here. #}
 {# One client's heading and form. Only the selected client's heading is an anchor. #}
 {% macro client_section(backend, anchor) %}
 <h3{% if anchor %} id="{{ backend }}"{% endif %}>{% if backend == "qbittorrent" %}qBittorrent{% else if backend == "transmission" %}Transmission{% else if backend == "deluge" %}Deluge{% else %}rTorrent{% endif %}</h3>
@@ -124,6 +119,11 @@
 {% else %}{% call rtorrent_section() %}{% endcall %}{% endif %}
 {% endmacro %}
 
+{# The form body shared by both gluetun pollers — the tracker's and the
+   torrent client's own. The two callers keep their own outer wrapping (a
+   heading with a status chip vs. a folded `<details>`), since that shell
+   differs structurally rather than cosmetically; only the form itself, and
+   the handful of copy differences noted inline, are shared here. #}
 {% macro gluetun_panel(g) %}
 <form method="post" action="/settings/gluetun{% if g.target == crate::gluetun::GluetunTarget::Client %}/client{% endif %}" class="panel">
   {% if g.target == crate::gluetun::GluetunTarget::Tracker %}
@@ -144,12 +144,7 @@
   </p>
   {% endif %}
 
-  <label class="hint">
-    <input type="checkbox" name="enabled" value="1" {% if g.enabled %}checked{% endif %}
-           {% call ui::lock_attr(locks, g.enabled_path) %}{% endcall %}>
-    {% if g.target == crate::gluetun::GluetunTarget::Tracker %}Poll gluetun{% else %}Poll the torrent client's gluetun{% endif %}
-  </label>
-  {% call ui::locked(locks, g.enabled_path) %}{% endcall %}
+  {% call ui::check_field(locks, g.enabled_path, "enabled", g.enabled, g.enabled_label) %}{% endcall %}
   {% if g.target == crate::gluetun::GluetunTarget::Tracker %}
   <p class="hint">
     Unticking this pauses polling without losing the control server URL below —
@@ -157,11 +152,7 @@
   </p>
   {% endif %}
 
-  <label for="{{ g.id_prefix }}_control_url">Control server URL</label>
-  <input id="{{ g.id_prefix }}_control_url" name="control_url" value="{{ g.control_url }}"
-         placeholder="{% if g.target == crate::gluetun::GluetunTarget::Client %}http://media-gluetun:8000{% else %}http://localhost:8000{% endif %} — leave empty to disable"
-         {% call ui::lock_attr(locks, g.control_url_path) %}{% endcall %}>
-  {% call ui::locked(locks, g.control_url_path) %}{% endcall %}
+  {% call ui::text_field(locks, g.control_url_path, "{}_control_url"|format(g.id_prefix), "control_url", "Control server URL", g.control_url, g.placeholder, "", false) %}{% endcall %}
 
   {% call ui::secret_field(master_key_present, "{}_api_key"|format(g.id_prefix), "Control server API key", "api_key", g.api_key_set, "clear_api_key", "Remove the stored key") %}{% endcall %}
   {% if g.target == crate::gluetun::GluetunTarget::Tracker %}
@@ -177,10 +168,7 @@
   </p>
   {% endif %}
 
-  <label for="{{ g.id_prefix }}_poll_secs">Poll interval (seconds)</label>
-  <input id="{{ g.id_prefix }}_poll_secs" name="poll_secs" value="{{ g.poll_secs }}" inputmode="numeric"
-         {% call ui::lock_attr(locks, g.poll_secs_path) %}{% endcall %}>
-  {% call ui::locked(locks, g.poll_secs_path) %}{% endcall %}
+  {% call ui::text_field(locks, g.poll_secs_path, "{}_poll_secs"|format(g.id_prefix), "poll_secs", "Poll interval (seconds)", g.poll_secs, "", "numeric", false) %}{% endcall %}
   {% if g.target == crate::gluetun::GluetunTarget::Tracker %}
   <p class="hint">
     The poll is the safety net; for reconnects to be picked up in seconds, set
@@ -451,18 +439,9 @@
   {% call ui::doc(crate::web::docs::CONFIG_TRACKER, "Tracker configuration") %}{% endcall %}
   {% call ui::doc(crate::web::docs::BITTORRENT_SPEC, "The tracker protocol") %}{% endcall %}
 </div>
-<form method="post" action="/settings/tracker" class="panel">
-  <p class="hint">
-    sharerr serves announces itself, from this instance, whichever torrent client
-    seeds. It answers only for torrents sharerr made.
-  </p>
-
-  <label for="advertised_host">Advertised host</label>
-  <input id="advertised_host" name="advertised_host" value="{{ tracker.advertised_host }}"
-         placeholder="{% if !gluetun.control_url.is_empty() && gluetun.enabled %}optional — gluetun below resolves this{% else %}the name or IP your friends reach you on{% endif %}"
-         {% call ui::lock_attr(locks, "tracker.advertised_host") %}{% endcall %}>
-  {% call ui::locked(locks, "tracker.advertised_host") %}{% endcall %}
-  {% if !gluetun.control_url.is_empty() && gluetun.enabled %}
+{% let gluetun_resolves = !gluetun.control_url.is_empty() && gluetun.enabled %}
+{% call ui::tracker_form(locks, master_key_present, tracker, "", true, gluetun_resolves) %}
+  {% if gluetun_resolves %}
   <p class="hint">
     Not required here: the Gluetun section below is configured to resolve this
     dynamically instead, and a live observation always wins over whatever this
@@ -481,25 +460,7 @@
     of typing one here — it resolves and keeps this in step automatically.
   </p>
   {% endif %}
-
-  {% call ui::text_field(locks, "tracker.port", "tracker_port", "port", "Announce port", tracker.port, "default: this server's own port", "numeric", false) %}{% endcall %}
-
-  {% call ui::text_field(locks, "tracker.advertised_url", "advertised_url", "advertised_url", "Advertised URL (advanced)", tracker.advertised_url, "e.g. https://example.com/sharerr — overrides host and port", "", false) %}{% endcall %}
-  <p class="hint">
-    For reverse-proxied or IPv6 setups: a full base URL with scheme and any path
-    prefix. When set, it wins over the host and port above.
-  </p>
-
-  {% call ui::secret_field(master_key_present, "tracker_token", "Tracker token", "token", tracker.token_set, "clear_token", "Remove the stored token") %}{% endcall %}
-  <p class="hint">
-    When set, the token is embedded in every announce URL, so holding the
-    <code>.torrent</code> is what grants the right to announce. Changing it
-    invalidates torrents already published — leave it alone unless you mean to
-    cut off existing peers.
-  </p>
-
-  <button type="submit">Save</button>
-</form>
+{% endcall %}
 
 <form method="post" action="/settings/generate/tracker" class="panel">
   <p class="hint">sharerr is serving its own tracker on this instance.</p>

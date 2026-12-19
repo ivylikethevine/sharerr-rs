@@ -6,26 +6,19 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use secrecy::SecretString;
+mod common;
+
+use common::{client, client_at};
 use serde_json::json;
 use sharerr_client::{AddRequest, ClientError, ClientKind, SeedingLimits, TorrentClient};
-use sharerr_qbit::QbitClient;
-use sharerr_testkit::mock::{
-    QBIT_API_KEY as API_KEY, base_url, body_text, mount_json, mount_ok, mount_text, requests_to,
-    urls,
-};
+use sharerr_testkit::mock::{body_text, mount_json, mount_ok, mount_text, requests_to, urls};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-fn client(server: &MockServer) -> QbitClient {
-    QbitClient::with_api_key(&base_url(server), SecretString::from(API_KEY)).expect("client builds")
-}
-
 #[test]
 fn kind_reports_qbittorrent() {
-    let base = Url::parse("http://localhost:8080").unwrap();
-    let qbit = QbitClient::with_api_key(&base, SecretString::from(API_KEY)).unwrap();
+    let qbit = client_at(&Url::parse("http://localhost:8080").unwrap());
     assert_eq!(TorrentClient::kind(&qbit), ClientKind::QBittorrent);
 }
 
@@ -164,12 +157,7 @@ async fn an_undecodable_answer_translates_to_malformed() {
 
 #[tokio::test]
 async fn an_unreachable_host_translates_to_unreachable_with_the_base_url() {
-    let base = Url::parse(&format!(
-        "http://127.0.0.1:{}",
-        sharerr_testkit::net::closed_port()
-    ))
-    .unwrap();
-    let qbit = QbitClient::with_api_key(&base, SecretString::from(API_KEY)).unwrap();
+    let qbit = client_at(&sharerr_testkit::net::closed_url());
 
     let err = TorrentClient::version(&qbit).await.unwrap_err();
     match &err {
@@ -209,15 +197,11 @@ async fn any_other_failure_translates_to_a_generic_api_error() {
 // the public API and share the one `client` helper rather than a second
 // mocked-server harness in-crate.
 
-fn make_client(base: &str) -> QbitClient {
-    QbitClient::with_api_key(&Url::parse(base).unwrap(), SecretString::from(API_KEY)).unwrap()
-}
-
 /// `login` costs zero requests — proven by never starting a mock server at
 /// all, not just by asserting `Ok`.
 #[tokio::test]
 async fn login_always_succeeds_there_is_no_session_to_establish() {
-    let client = make_client("http://127.0.0.1:8080");
+    let client = client_at(&Url::parse("http://127.0.0.1:8080").unwrap());
     TorrentClient::login(&client).await.unwrap();
 }
 

@@ -32,7 +32,6 @@ use sharerr_store::ItemOrigin;
 use sharerr_torrent::{
     AnnounceSet, SidecarRequest, Torrent, TorrentFactory, TorrentRequest, torrent_file_path,
 };
-use url::Url;
 
 /// The largest `.torrent` taken from a friend. A hybrid torrent's piece layers
 /// put a large file's at a few megabytes.
@@ -116,6 +115,14 @@ impl SeedOutcome {
             | Self::Joined { info_hash, .. } => info_hash,
         }
     }
+}
+
+/// A `.torrent` ready for the client, parsed once: where it came from, the
+/// parse, and the bytes handed over.
+struct Candidate {
+    info_hash: String,
+    torrent: Torrent,
+    data: Vec<u8>,
 }
 
 pub struct Seeder {
@@ -227,44 +234,46 @@ impl Seeder {
             });
         }
 
-        let (info_hash, data, joined) =
-            match self.reuse_cached(known_info_hash, announce, paths).await {
-                // A cached friend's torrent goes back with their tracker kept.
-                Some((hash, data)) => match friends.joined {
-                    Some(origin) => (
-                        hash,
-                        with_upstream(&data, announce, &origin.upstream)?,
-                        Some(origin.clone()),
-                    ),
-                    None => (hash, data, None),
-                },
-                None => match self
-                    .fetch_from_friends(paths, announce, friends.matches)
-                    .await
-                {
-                    Some((hash, data, origin)) => (hash, data, Some(origin)),
-                    None => {
-                        let built = self.build(paths, announce, media).await?;
-                        (built.info_hash, built.data, None)
-                    }
-                },
-            };
+        let (candidate, joined) = match self.reuse_cached(known_info_hash, announce, paths).await {
+            // A cached friend's torrent goes back with their tracker kept.
+            Some(mut candidate) => match friends.joined {
+                Some(origin) => {
+                    candidate.data =
+                        with_upstream(&mut candidate.torrent, announce, &origin.upstream);
+                    (candidate, Some(origin.clone()))
+                }
+                None => (candidate, None),
+            },
+            None => match self
+                .fetch_from_friends(paths, announce, friends.matches)
+                .await
+            {
+                Some((candidate, origin)) => (candidate, Some(origin)),
+                None => {
+                    let built = self.build(paths, announce, media).await?;
+                    let candidate = Candidate {
+                        info_hash: built.info_hash,
+                        torrent: built.torrent,
+                        data: built.data,
+                    };
+                    (candidate, None)
+                }
+            },
+        };
+        let Candidate {
+            info_hash,
+            torrent,
+            data,
+        } = candidate;
 
-        // Read from the bytes rather than the current config: a cached `.torrent`
-        // may predate a later change, and this is what the client is handed. An
-        // unparseable one falls back to conservative answers — it should not
-        // happen, and privateness is not something to guess public.
-        let parsed = sharerr_torrent::Torrent::read_from_bytes(&data).ok();
-        let private = parsed
-            .as_ref()
-            .is_none_or(sharerr_torrent::Torrent::is_private);
-        let info_hash_v2 = parsed
-            .as_ref()
-            .and_then(sharerr_torrent::Torrent::info_hash_v2);
-        let root_folder = parsed
-            .as_ref()
-            .filter(|t| !t.is_single_file())
-            .and_then(|t| t.name());
+        // Read from the torrent rather than the current config: a cached
+        // `.torrent` may predate a later change, and this is what the client is
+        // handed.
+        let private = torrent.is_private();
+        let info_hash_v2 = torrent.info_hash_v2();
+        let root_folder = (!torrent.is_single_file())
+            .then(|| torrent.name())
+            .flatten();
 
         // qBittorrent needs the directory the content sits in, not the file: for
         // a multi-file torrent, the parent of the root directory it names.
@@ -310,14 +319,14 @@ impl Seeder {
     }
 
     /// The first friend's torrent in `matches` that can seed the file at
-    /// `paths`, as `(info hash, bytes for the client, origin)`. `None` when
-    /// none can, so the caller builds; each refusal is logged, never an error.
+    /// `paths`, with its origin. `None` when none can, so the caller builds;
+    /// each refusal is logged, never an error.
     async fn fetch_from_friends(
         &self,
         paths: &ResolvedPaths,
         announce: &AnnounceSet,
         matches: &[(i64, CatalogEntry)],
-    ) -> Option<(String, Vec<u8>, ItemOrigin)> {
+    ) -> Option<(Candidate, ItemOrigin)> {
         for (peer_id, entry) in matches {
             match self
                 .fetch_from_friend(paths, announce, *peer_id, entry)
@@ -355,7 +364,7 @@ impl Seeder {
         announce: &AnnounceSet,
         peer_id: i64,
         entry: &CatalogEntry,
-    ) -> Result<Option<(String, Vec<u8>, ItemOrigin)>> {
+    ) -> Result<Option<(Candidate, ItemOrigin)>> {
         let response = self
             .friends_http
             .get(&entry.download_url)
@@ -412,13 +421,16 @@ impl Seeder {
         }
 
         let path = paths.sharerr.clone();
-        let parsed = torrent.clone();
-        let verified = tokio::task::spawn_blocking(move || {
-            sharerr_torrent::verify_single_file(&path, &parsed)
+        let (verified, mut torrent) = tokio::task::spawn_blocking(move || {
+            (
+                sharerr_torrent::verify_single_file(&path, &torrent),
+                torrent,
+            )
         })
         .await
-        .context("verification task panicked")?
-        .with_context(|| format!("verifying {}", paths.sharerr.display()))?;
+        .context("verification task panicked")?;
+        let verified =
+            verified.with_context(|| format!("verifying {}", paths.sharerr.display()))?;
         if !verified {
             tracing::warn!(
                 info_hash,
@@ -429,19 +441,26 @@ impl Seeder {
             return Ok(None);
         }
 
-        let cached = sharerr_torrent::rewrite_announce(&bytes, announce)?;
-        write_cached(&torrent_file_path(&self.torrent_dir, &info_hash), cached).await?;
-
         let upstream = foreign_tiers(&torrent, announce);
-        let data = with_upstream(&bytes, announce, &upstream)?;
+        torrent.set_announce(announce);
+        write_cached(
+            &torrent_file_path(&self.torrent_dir, &info_hash),
+            torrent.encode(),
+        )
+        .await?;
+
+        let data = with_upstream(&mut torrent, announce, &upstream);
         tracing::info!(
             info_hash,
             file = %paths.qbit.display(),
             "joining a friend's swarm for this file: their torrent verified and cached"
         );
         Ok(Some((
-            info_hash,
-            data,
+            Candidate {
+                info_hash,
+                torrent,
+                data,
+            },
             ItemOrigin {
                 peer_id: Some(peer_id),
                 upstream,
@@ -510,7 +529,7 @@ impl Seeder {
                     )
                 })?,
         };
-        let outcome = sharerr_torrent::retarget_announce(&bytes, announce).with_context(|| {
+        let torrent = Torrent::read_from_bytes(&bytes).with_context(|| {
             if from_cache {
                 format!("parsing {}", path.display())
             } else {
@@ -520,10 +539,9 @@ impl Seeder {
         let upstream = if from_cache {
             Vec::new()
         } else {
-            Torrent::read_from_bytes(&bytes)
-                .map_or_default(|exported| foreign_tiers(&exported, announce))
+            foreign_tiers(&torrent, announce)
         };
-        let (rewritten, actual) = match outcome {
+        let (rewritten, actual) = match sharerr_torrent::retarget(torrent, announce) {
             // Already correct: a prior `adopt` already verified and wrote this
             // cache entry, so there is nothing left to do.
             sharerr_torrent::Retargeted::Current { .. } if from_cache => return Ok(upstream),
@@ -573,7 +591,7 @@ impl Seeder {
         known_info_hash: Option<&str>,
         announce: &AnnounceSet,
         paths: &ResolvedPaths,
-    ) -> Option<(String, Vec<u8>)> {
+    ) -> Option<Candidate> {
         let hash = known_info_hash?;
         let path = torrent_file_path(&self.torrent_dir, hash);
 
@@ -625,17 +643,21 @@ impl Seeder {
         }
 
         match outcome {
-            sharerr_torrent::Retargeted::Current { .. } => {
+            sharerr_torrent::Retargeted::Current { torrent } => {
                 tracing::info!(
                     info_hash = hash,
                     "reusing the cached .torrent for a vanished torrent — skipping the rebuild"
                 );
-                Some((hash.to_owned(), data))
+                Some(Candidate {
+                    info_hash: hash.to_owned(),
+                    torrent,
+                    data,
+                })
             }
             sharerr_torrent::Retargeted::Updated {
                 previous,
+                torrent,
                 data: rewritten,
-                ..
             } => {
                 if let Err(err) = write_cached(&path, rewritten.clone()).await {
                     // The rewritten bytes are still handed to the client below; only
@@ -655,7 +677,11 @@ impl Seeder {
                     to = %announce.primary(),
                     "reusing the cached .torrent for a vanished torrent, with its announce refreshed"
                 );
-                Some((hash.to_owned(), rewritten))
+                Some(Candidate {
+                    info_hash: hash.to_owned(),
+                    torrent,
+                    data: rewritten,
+                })
             }
         }
     }
@@ -747,10 +773,8 @@ impl Seeder {
             sharerr_torrent::Retargeted::Updated { previous, data, .. } => (previous, data),
         };
 
-        let mut tiers = announce.tiers().to_vec();
-        tiers.extend(upstream.iter().filter_map(|url| Url::parse(url).ok()));
         self.client
-            .set_trackers(info_hash, &tiers)
+            .set_trackers(info_hash, announce.followed_by(upstream).tiers())
             .await
             .context("updating trackers")?;
 
@@ -945,19 +969,11 @@ fn foreign_tiers(torrent: &Torrent, announce: &AnnounceSet) -> Vec<String> {
         .collect()
 }
 
-/// `data` announcing to our tiers first and then `upstream`'s, one URL per
-/// tier: the client's copy of a joined friend's torrent.
-fn with_upstream(data: &[u8], announce: &AnnounceSet, upstream: &[String]) -> Result<Vec<u8>> {
-    let mut torrent = Torrent::read_from_bytes(data).context("parsing a friend's .torrent")?;
-    let tiers: Vec<Vec<String>> = announce
-        .tiers()
-        .iter()
-        .map(|url| vec![url.to_string()])
-        .chain(upstream.iter().map(|url| vec![url.clone()]))
-        .collect();
-    torrent.announce = Some(announce.primary().to_string());
-    torrent.announce_list = (tiers.len() > 1).then_some(tiers);
-    Ok(torrent.encode())
+/// `torrent`'s bytes announcing to our tiers first and then `upstream`'s, one
+/// URL per tier: the client's copy of a joined friend's torrent.
+fn with_upstream(torrent: &mut Torrent, announce: &AnnounceSet, upstream: &[String]) -> Vec<u8> {
+    torrent.set_announce(&announce.followed_by(upstream));
+    torrent.encode()
 }
 
 /// Write a `.torrent` into the cache, creating `torrent_dir` if this is the

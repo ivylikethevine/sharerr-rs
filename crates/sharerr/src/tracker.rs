@@ -310,7 +310,7 @@ async fn handle_announce(
     }
 
     tracing::debug!(
-        info_hash = %hex::encode(request.info_hash),
+        info_hash = %request.info_hash,
         peer = %addr,
         event = ?request.event,
         peers = response.peers.len(),
@@ -364,22 +364,9 @@ async fn handle_scrape(
         return bencode(failure_bencode(&err.to_string()));
     }
 
-    // Bound to a local first: `parse_query`'s result borrows from this
-    // buffer, and a temporary dropped at the end of the `let` statement it
-    // was created in would leave that borrow dangling.
-    let query = query.unwrap_or_default();
-    let params = announce::parse_query(query.as_bytes());
-
-    // A scrape with no info_hash means "tell me about everything you have", which
-    // this tracker deliberately does not answer — it would enumerate the whole
-    // library to anyone who found the port.
-    let Some(raw) = params.get("info_hash") else {
-        return bencode(failure_bencode(
-            "this tracker only scrapes specific torrents",
-        ));
-    };
-    let Ok(info_hash) = InfoHash::try_from(raw.as_ref()) else {
-        return bencode(failure_bencode("info_hash must be exactly 20 bytes"));
+    let info_hash = match announce::parse_scrape(query.unwrap_or_default().as_bytes()) {
+        Ok(info_hash) => info_hash,
+        Err(err) => return bencode(failure_bencode(&err.to_string())),
     };
 
     if !is_served(state, &info_hash).await {
@@ -404,7 +391,7 @@ async fn is_served(state: &ServeState, info_hash: &InfoHash) -> bool {
         return false;
     };
 
-    match store.is_shared(&hex::encode(info_hash)).await {
+    match store.is_shared(&info_hash.to_string()).await {
         Ok(served) => served,
         Err(err) => {
             tracing::warn!(error = %err, "could not check whether a torrent is shared");
@@ -586,10 +573,7 @@ pub async fn torrent_file(
 ) -> Response {
     // Parsed as a hash rather than used as a path component. `..` and `/` cannot
     // survive this, so the filename below is always exactly 40 hex characters.
-    let Some(info_hash) = name
-        .strip_suffix(".torrent")
-        .and_then(announce::info_hash_from_hex)
-    else {
+    let Some(info_hash) = name.strip_suffix(".torrent").and_then(InfoHash::from_hex) else {
         return (StatusCode::NOT_FOUND, "not a torrent").into_response();
     };
 
@@ -597,7 +581,7 @@ pub async fn torrent_file(
         return (StatusCode::NOT_FOUND, "not shared").into_response();
     }
 
-    let hex_hash = hex::encode(info_hash);
+    let hex_hash = info_hash.to_string();
     let path = sharerr_torrent::torrent_file_path(&state.torrent_dir().await, &hex_hash);
 
     let bytes = match tokio::fs::read(&path).await {

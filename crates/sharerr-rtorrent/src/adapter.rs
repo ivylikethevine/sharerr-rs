@@ -322,9 +322,12 @@ mod tests {
     use super::*;
 
     fn client(server: &MockServer) -> RtorrentClient {
-        let endpoint = sharerr_testkit::mock::base_url(server);
+        client_at(&sharerr_testkit::mock::base_url(server))
+    }
+
+    fn client_at(endpoint: &Url) -> RtorrentClient {
         let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        RtorrentClient::new(&endpoint, &user, SecretString::from(pw)).unwrap()
+        RtorrentClient::new(endpoint, &user, SecretString::from(pw)).unwrap()
     }
 
     fn scalar_response(inner: &str) -> String {
@@ -333,11 +336,31 @@ mod tests {
         )
     }
 
+    /// A 200 carrying `body`.
+    fn xml_ok(body: impl Into<String>) -> ResponseTemplate {
+        ResponseTemplate::new(200).set_body_string(body)
+    }
+
     /// The reply every mocked call in this module answers with when the test
     /// does not care about the return value — rTorrent's own shape for a
     /// scalar `<i8>0</i8>`.
     fn scalar_ok() -> ResponseTemplate {
-        ResponseTemplate::new(200).set_body_string(scalar_response("<i8>0</i8>"))
+        xml_ok(scalar_response("<i8>0</i8>"))
+    }
+
+    /// One successful `system.multicall` row: the call's `<i8>0</i8>` wrapped
+    /// in the one-element array the extension puts around every return value.
+    const ROW_OK: &str = "<value><array><data><value><i8>0</i8></value></data></array></value>";
+
+    /// A fault struct as one `<value>`, the shape both a whole reply's
+    /// `<fault>` and a failed multicall row carry.
+    fn fault_value(message: &str) -> String {
+        format!(
+            "<value><struct>\
+             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
+             <member><name>faultString</name><value><string>{message}</string></value></member>\
+             </struct></value>"
+        )
     }
 
     /// Answer every POST with `response`, unconditionally. A test that routes
@@ -353,27 +376,20 @@ mod tests {
     /// array of one-element arrays, each wrapping the same `<i8>0</i8>`
     /// [`scalar_ok`] answers with for any other call in this module's tests.
     fn multicall_ok_response(n: usize) -> String {
-        let row = "<value><array><data><value><i8>0</i8></value></data></array></value>";
-        scalar_response(&format!("<array><data>{}</data></array>", row.repeat(n)))
+        scalar_response(&format!("<array><data>{}</data></array>", ROW_OK.repeat(n)))
     }
 
     fn fault_response(message: &str) -> String {
         format!(
-            "<?xml version=\"1.0\"?><methodResponse><fault><value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>{message}</string></value></member>\
-             </struct></value></fault></methodResponse>"
+            "<?xml version=\"1.0\"?><methodResponse><fault>{}</fault></methodResponse>",
+            fault_value(message)
         )
     }
 
     #[tokio::test]
     async fn version_reads_the_plain_string_reply() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response("<string>0.9.8</string>")),
-        )
-        .await;
+        respond_all(&server, xml_ok(scalar_response("<string>0.9.8</string>"))).await;
 
         let version = client(&server).version().await.unwrap();
         assert_eq!(version, "0.9.8");
@@ -382,11 +398,7 @@ mod tests {
     #[tokio::test]
     async fn a_fault_response_is_reported_with_its_message() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(fault_response("method not found")),
-        )
-        .await;
+        respond_all(&server, xml_ok(fault_response("method not found"))).await;
 
         let err = client(&server).version().await.unwrap_err();
         assert!(err.to_string().contains("method not found"), "{err}");
@@ -403,10 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_reported_as_unreachable() {
-        let endpoint = sharerr_testkit::net::closed_url();
-        // The socket is a closed port, so no request is ever built from these.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = RtorrentClient::new(&endpoint, &user, SecretString::from(pw)).unwrap();
+        let client = client_at(&sharerr_testkit::net::closed_url());
 
         let err = client.version().await.unwrap_err();
         assert!(err.is_unreachable(), "{err}");
@@ -449,7 +458,7 @@ mod tests {
                 "<param><value><string></string></value></param>\
                  <param><value><string>main</string></value></param>",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(multicall_body(&[])))
+            .respond_with(xml_ok(multicall_body(&[])))
             .mount(&server)
             .await;
 
@@ -461,7 +470,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(multicall_body(&[
+            xml_ok(multicall_body(&[
                 [
                     "ABCDEF",
                     "a",
@@ -522,7 +531,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(multicall_body(&[
+            xml_ok(multicall_body(&[
                 ["aa", "ep.mkv", "/downloads", "", "0", "1", "0", "0"],
                 [
                     "bb",
@@ -631,11 +640,7 @@ mod tests {
     #[tokio::test]
     async fn add_trackers_inserts_the_same_way_set_trackers_does() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(1)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(1))).await;
 
         client(&server)
             .add_trackers("aabbcc", &urls(&["http://sharerr.example/announce"]))
@@ -657,11 +662,7 @@ mod tests {
     #[tokio::test]
     async fn set_trackers_inserts_a_new_tier_for_each_url() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         client(&server)
             .set_trackers(
@@ -703,16 +704,11 @@ mod tests {
     #[tokio::test]
     async fn a_fault_inside_a_batched_call_is_reported() {
         let server = MockServer::start().await;
-        let body = scalar_response(
-            "<array><data>\
-             <value><array><data><value><i8>0</i8></value></data></array></value>\
-             <value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>no such download</string></value></member>\
-             </struct></value>\
-             </data></array>",
-        );
-        respond_all(&server, ResponseTemplate::new(200).set_body_string(body)).await;
+        let body = scalar_response(&format!(
+            "<array><data>{ROW_OK}{}</data></array>",
+            fault_value("no such download")
+        ));
+        respond_all(&server, xml_ok(body)).await;
 
         let err = client(&server)
             .set_trackers(
@@ -781,8 +777,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200)
-                .set_body_string(scalar_response("<array><data></data></array>")),
+            xml_ok(scalar_response("<array><data></data></array>")),
         )
         .await;
 
@@ -793,11 +788,7 @@ mod tests {
     #[tokio::test]
     async fn call_multi_rejects_a_non_array_top_level_reply() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response("<string>oops</string>")),
-        )
-        .await;
+        respond_all(&server, xml_ok(scalar_response("<string>oops</string>"))).await;
 
         let err = client(&server).list().await.unwrap_err();
         assert!(
@@ -812,7 +803,7 @@ mod tests {
         // One outer array containing a bare string instead of a per-torrent array.
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data><value><string>not-a-row</string></value></data></array>",
             )),
         )
@@ -827,7 +818,7 @@ mod tests {
         let server = MockServer::start().await;
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data>\
                  <value><array><data>\
                  <value><string>show/episode.mkv</string></value>\
@@ -851,11 +842,7 @@ mod tests {
     #[tokio::test]
     async fn set_limits_redefines_the_throttle_or_sends_nothing() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         let client = client(&server);
         client
@@ -914,15 +901,11 @@ mod tests {
     #[tokio::test]
     async fn a_refused_throttle_definition_is_the_error_reported() {
         let server = MockServer::start().await;
-        let fault = "<value><struct>\
-             <member><name>faultCode</name><value><i4>-1</i4></value></member>\
-             <member><name>faultString</name><value><string>Invalid throttle rate</string></value></member>\
-             </struct></value>";
-        let ok = "<value><array><data><value><i8>0</i8></value></data></array></value>";
+        let fault = fault_value("Invalid throttle rate");
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(&format!(
-                "<array><data>{fault}{ok}</data></array>"
+            xml_ok(scalar_response(&format!(
+                "<array><data>{fault}{ROW_OK}</data></array>"
             ))),
         )
         .await;
@@ -955,7 +938,7 @@ mod tests {
             .and(body_string_contains(
                 "<methodName>system.multicall</methodName>",
             ))
-            .respond_with(ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)))
+            .respond_with(xml_ok(multicall_ok_response(2)))
             .mount(&server)
             .await;
         Mock::given(method("POST"))
@@ -1044,11 +1027,7 @@ mod tests {
     #[tokio::test]
     async fn call_batch_rejects_a_result_count_that_does_not_match_the_calls() {
         let server = MockServer::start().await;
-        respond_all(
-            &server,
-            ResponseTemplate::new(200).set_body_string(multicall_ok_response(2)),
-        )
-        .await;
+        respond_all(&server, xml_ok(multicall_ok_response(2))).await;
 
         let err = client(&server)
             .call_batch("d.name", &[[] as [Param<'_>; 0]])
@@ -1067,7 +1046,7 @@ mod tests {
         // multicall extension wraps every successful return value in.
         respond_all(
             &server,
-            ResponseTemplate::new(200).set_body_string(scalar_response(
+            xml_ok(scalar_response(
                 "<array><data><value><i8>0</i8></value></data></array>",
             )),
         )

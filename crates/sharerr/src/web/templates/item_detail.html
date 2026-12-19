@@ -6,13 +6,8 @@
 <p><a href="/items">&larr; All items</a></p>
 <h1>{{ facts.title }} <span class="hint">({{ facts.kind }})</span></h1>
 
-{% if let Some(message) = message %}
-{% if message_failed %}
-<p class="error" role="alert">{{ message }}</p>
-{% else %}
-<p class="ok" role="status">{{ message }}</p>
-{% endif %}
-{% endif %}
+{% call ui::flash_error(error) %}{% endcall %}
+{% call ui::flash_ok(ok) %}{% endcall %}
 
 <section class="wide">
 <div class="panel">
@@ -96,7 +91,7 @@
     <dd>
       {% if let Some(hash) = facts.info_hash %}
       <code title="{{ hash }}">{{ hash }}</code>
-      <button type="button" class="link micro" data-copy-text="{{ hash }}" aria-label="Copy the full info hash for {{ facts.title }}">copy</button>
+      {% call ui::copy_button(hash, "Copy the full info hash for {}"|format(facts.title), false) %}{% endcall %}
       {% else %}
       <span class="hint">none yet</span>
       {% endif %}
@@ -105,7 +100,7 @@
     <dd>
       {% if let Some(url) = facts.announce_url %}
       <code class="truncate" title="{{ url }}">{{ url }}</code>
-      <button type="button" class="link micro" data-copy-text="{{ url }}" aria-label="Copy the full announce URL for {{ facts.title }}">copy</button>
+      {% call ui::copy_button(url, "Copy the full announce URL for {}"|format(facts.title), false) %}{% endcall %}
       {% else %}
       <span class="hint">none yet</span>
       {% endif %}

@@ -686,7 +686,7 @@ async fn a_live_swarm_is_counted_on_its_row() {
         })
         .await
         .unwrap();
-    let raw = sharerr_torrent::announce::info_hash_from_hex(&hash).unwrap();
+    let raw = sharerr_torrent::InfoHash::from_hex(&hash).unwrap();
     // `left=0` marks a seeder, which is what a friend who finished looks like.
     let request = sharerr_torrent::AnnounceRequest {
         info_hash: raw,
@@ -1422,7 +1422,7 @@ async fn detail_lists_the_live_swarm_with_masked_peer_addresses() {
         })
         .await
         .unwrap();
-    let raw = sharerr_torrent::announce::info_hash_from_hex(&hash).unwrap();
+    let raw = sharerr_torrent::InfoHash::from_hex(&hash).unwrap();
     let request = sharerr_torrent::AnnounceRequest {
         info_hash: raw,
         peer_id: [1; 20],

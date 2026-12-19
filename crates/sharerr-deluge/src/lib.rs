@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sharerr_client::{
     AddRequest, ClientError, ClientKind, Result, RpcConnection, SeedingLimits, SessionSlot,
@@ -70,6 +70,14 @@ impl std::fmt::Debug for DelugeClient {
     }
 }
 
+/// One call's body, borrowing its params rather than copying them.
+#[derive(Serialize)]
+struct Call<'a> {
+    method: &'a str,
+    params: &'a Value,
+    id: u8,
+}
+
 #[derive(Debug, Deserialize)]
 struct Reply {
     #[serde(default)]
@@ -100,7 +108,11 @@ impl DelugeClient {
 
     /// One round trip, keeping any session cookie the answer carries.
     async fn post(&self, method: &str, params: &Value) -> Result<Reply> {
-        let body = json!({ "method": method, "params": params, "id": 1 });
+        let body = Call {
+            method,
+            params,
+            id: 1,
+        };
         let mut request = self.connection.post().json(&body);
         if let Some(session) = self.session.get() {
             request = request.header(reqwest::header::COOKIE, session);

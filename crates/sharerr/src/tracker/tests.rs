@@ -934,7 +934,7 @@ async fn store_failures_refuse_announces_and_serve_downloads_unattributed() {
     let (_dir, state) = crate::state::fixtures::store_closed().await;
     let store = state.store().await.unwrap();
     let tracker_state = Arc::clone(&state);
-    assert!(!is_served(&tracker_state, &[0u8; 20]).await);
+    assert!(!is_served(&tracker_state, &InfoHash::new([0u8; 20])).await);
     assert_eq!(
         authenticate_token(&store, Some("s3cret"), None, Some("not-the-token")).await,
         Err(AnnounceError::BadToken)
@@ -946,7 +946,7 @@ async fn store_failures_refuse_announces_and_serve_downloads_unattributed() {
 
     let (_dir, state) = crate::state::fixtures::store_unopenable();
     let tracker_state = Arc::clone(&state);
-    assert!(!is_served(&tracker_state, &[0u8; 20]).await);
+    assert!(!is_served(&tracker_state, &InfoHash::new([0u8; 20])).await);
     assert_eq!(
         attributed_bytes(&tracker_state, bytes.clone(), "any-token").await,
         bytes

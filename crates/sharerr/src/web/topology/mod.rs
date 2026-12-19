@@ -57,12 +57,14 @@ fn node_height(lines: usize) -> i32 {
     NODE_HEAD_H + lines as i32 * NODE_LINE_H + NODE_PAD_BOTTOM
 }
 
+// The colour each kind of box and line is drawn in, for the diagram and its
+// legend alike; `style.css` defines the variables.
 const ACCENT_NEUTRAL: &str = "var(--line-strong)";
 pub(crate) const ACCENT_ARR: &str = "var(--topo-arr)";
 pub(crate) const ACCENT_LIBRARY: &str = "var(--topo-library)";
-const ACCENT_INSTANCE: &str = "var(--accent)";
-const ACCENT_CLIENT: &str = "var(--topo-client)";
-const PEER_COLORS: &[&str] = &[
+pub(crate) const ACCENT_INSTANCE: &str = "var(--accent)";
+pub(crate) const ACCENT_CLIENT: &str = "var(--topo-client)";
+pub(crate) const PEER_COLORS: &[&str] = &[
     "var(--topo-peer-1)",
     "var(--topo-peer-2)",
     "var(--topo-peer-3)",
@@ -397,7 +399,7 @@ fn expected_seeding(items: &[SharedItem]) -> Vec<(String, String)> {
 fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<SwarmRow> {
     let mut rows = Vec::new();
     for swarm in state.serve.swarms().snapshots() {
-        let hex_hash = hex::encode(swarm.info_hash);
+        let hex_hash = swarm.info_hash.to_string();
         let title = match titles.get(hex_hash.as_str()) {
             Some(title) => (*title).to_owned(),
             None => format!("torrent {}", &hex_hash[..8]),

@@ -461,7 +461,7 @@ pub type Result<T> = std::result::Result<T, ClientError>;
 /// Deliberately not the union of every client's fields: this is what sharerr's
 /// reconciliation actually reads, and a field nobody reads is a field two clients
 /// have to agree about for no reason.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct TorrentSummary {
     /// Lowercase hex info hash. sharerr's join key between its store and the client.
     pub hash: String,
@@ -915,14 +915,10 @@ mod tests {
     fn reported(upload_limit_kib: Option<u64>, ratio_limit: Option<f64>) -> TorrentSummary {
         TorrentSummary {
             hash: "abc".to_owned(),
-            name: String::new(),
-            save_path: String::new(),
-            content_path: String::new(),
             is_seeding: true,
-            is_stopped: false,
-            ratio: None,
             ratio_limit,
             upload_limit_kib,
+            ..TorrentSummary::default()
         }
     }
 

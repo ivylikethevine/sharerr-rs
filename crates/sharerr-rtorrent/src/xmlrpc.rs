@@ -4,6 +4,8 @@
 //! this module's whole job is turning a method name and parameters into a
 //! request body, and a response body into a decoded [`XmlValue`].
 
+use std::fmt::Write as _;
+
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use sharerr_client::{ClientError, Result};
@@ -78,9 +80,7 @@ fn write_param_value(out: &mut String, param: &Param<'_>) {
             out.push_str("</string>");
         }
         Param::Int(n) => {
-            out.push_str("<i8>");
-            out.push_str(&n.to_string());
-            out.push_str("</i8>");
+            let _ = write!(out, "<i8>{n}</i8>");
         }
         Param::Base64(bytes) => {
             out.push_str("<base64>");
@@ -167,7 +167,7 @@ pub(crate) fn fault_message(value: &XmlValue) -> String {
 /// Read one `<value>...</value>` tree, assuming the opening `<value>` tag was
 /// just consumed by the caller.
 fn parse_value(reader: &mut Reader<&[u8]>) -> std::result::Result<XmlValue, String> {
-    let tag = match next_structural(reader)? {
+    let start = match next_structural(reader)? {
         Event::End(e) if e.name().as_ref() == "value" => return Ok(XmlValue::Str(String::new())),
         // A bare `<value>text</value>` is an implicit string; its text may be
         // split across several events by entity references, exactly like an
@@ -183,16 +183,16 @@ fn parse_value(reader: &mut Reader<&[u8]>) -> std::result::Result<XmlValue, Stri
             read_text_until_end(reader, "value", &mut text)?;
             return Ok(XmlValue::Str(text));
         }
-        Event::Start(e) => e.name().as_ref().to_owned(),
+        Event::Start(e) => e,
         other => return Err(format!("unexpected event inside <value>: {other:?}")),
     };
 
-    let result = match tag.as_str() {
+    let result = match start.name().as_ref() {
         "array" => parse_array(reader),
         "struct" => parse_struct(reader),
         "string" => read_element_text(reader, "string").map(XmlValue::Str),
-        "i4" | "int" | "i8" => {
-            let text = read_element_text(reader, &tag)?;
+        tag @ ("i4" | "int" | "i8") => {
+            let text = read_element_text(reader, tag)?;
             text.trim()
                 .parse::<i64>()
                 .map(XmlValue::Int)

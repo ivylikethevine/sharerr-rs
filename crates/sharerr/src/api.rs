@@ -281,24 +281,9 @@ async fn doctor(State(state): State<Arc<ServeState>>, _auth: ApiAuth) -> Respons
     let config = state.config().await;
     let config_error = state.config_error().await;
     let served = state.store().await;
-    // Off the runtime: the report opens the vault (Argon2) and walks libraries
-    // inline, as suits the CLI, and that must not stall `/health` here.
-    let handle = tokio::runtime::Handle::current();
-    let report = tokio::task::spawn_blocking(move || {
-        handle.block_on(crate::commands::doctor::json_report(
-            &config,
-            config_error.as_deref(),
-            served,
-        ))
-    })
-    .await;
-    match report {
-        Ok(report) => axum::Json(report).into_response(),
-        Err(err) => {
-            tracing::error!(error = %err, "the doctor report panicked");
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
-        }
-    }
+    let report =
+        crate::commands::doctor::json_report(&config, config_error.as_deref(), served).await;
+    axum::Json(report).into_response()
 }
 
 #[cfg(test)]

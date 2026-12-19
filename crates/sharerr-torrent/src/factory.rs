@@ -79,6 +79,8 @@ pub struct BuiltTorrent {
     pub info_hash_v2: Option<String>,
     /// The bencoded `.torrent`, ready to hand to a client.
     pub data: Vec<u8>,
+    /// `data` parsed, so a caller reads its fields without decoding it again.
+    pub torrent: Torrent,
     pub size: u64,
 }
 
@@ -255,16 +257,13 @@ fn finish(
         extra.insert(b"comment".to_vec(), Value::string(&comment));
     }
 
-    let torrent = Torrent {
-        announce: Some(announce.primary().to_string()),
-        // An announce *list* only when there is genuinely more than one
-        // endpoint: BEP 12 clients ignore `announce` the moment the list
-        // exists, so a one-entry list would only add bytes and change
-        // nothing.
-        announce_list: announce.tier_list(),
+    let mut torrent = Torrent {
+        announce: None,
+        announce_list: None,
         info,
         extra,
     };
+    torrent.set_announce(announce);
 
     let (info_hash, info_hash_v2) = torrent.info_hashes();
     let data = torrent.encode();
@@ -282,6 +281,7 @@ fn finish(
         info_hash,
         info_hash_v2,
         data,
+        torrent,
         size,
     }
 }
@@ -582,10 +582,7 @@ pub fn torrent_file_path(dir: &Path, info_hash: &str) -> PathBuf {
 /// rewritten file, and a friend who re-downloads it gets the live endpoint.
 pub fn rewrite_announce(data: &[u8], announce: &crate::AnnounceSet) -> Result<Vec<u8>> {
     let mut torrent = Torrent::read_from_bytes(data)?;
-
-    torrent.announce = Some(announce.primary().to_string());
-    torrent.announce_list = announce.tier_list();
-
+    torrent.set_announce(announce);
     Ok(torrent.encode())
 }
 
@@ -634,21 +631,24 @@ impl Retargeted {
 /// `sharerr::sync::seed::Seeder::adopt`), and the rewrite itself only happens when the
 /// comparison actually calls for it.
 pub fn retarget_announce(data: &[u8], announce: &crate::AnnounceSet) -> Result<Retargeted> {
-    let mut torrent = Torrent::read_from_bytes(data)?;
+    Ok(retarget(Torrent::read_from_bytes(data)?, announce))
+}
+
+/// [`retarget_announce`] over a `.torrent` already parsed.
+pub fn retarget(mut torrent: Torrent, announce: &crate::AnnounceSet) -> Retargeted {
     let previous = torrent.announce.clone();
     if previous.as_deref() == Some(announce.primary().as_str()) {
-        return Ok(Retargeted::Current { torrent });
+        return Retargeted::Current { torrent };
     }
 
-    torrent.announce = Some(announce.primary().to_string());
-    torrent.announce_list = announce.tier_list();
+    torrent.set_announce(announce);
     let data = torrent.encode();
 
-    Ok(Retargeted::Updated {
+    Retargeted::Updated {
         previous,
         torrent,
         data,
-    })
+    }
 }
 
 /// One human-readable line describing the file, for the torrent's `comment`.

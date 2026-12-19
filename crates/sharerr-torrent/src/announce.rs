@@ -115,9 +115,9 @@ impl AnnounceRequest {
         let params = parse_query(query);
 
         let get = |key: &'static str| params.get(key).ok_or(AnnounceError::Missing(key));
-        let hash = |key: &'static str| -> Result<InfoHash, AnnounceError> {
+        let hash = |key: &'static str| -> Result<[u8; HASH_LEN], AnnounceError> {
             let raw = get(key)?;
-            InfoHash::try_from(raw.as_ref()).map_err(|_| AnnounceError::BadLength {
+            <[u8; HASH_LEN]>::try_from(raw.as_ref()).map_err(|_| AnnounceError::BadLength {
                 field: key,
                 len: raw.len(),
             })
@@ -139,7 +139,7 @@ impl AnnounceRequest {
         }
 
         Ok(Self {
-            info_hash: hash("info_hash")?,
+            info_hash: InfoHash(hash("info_hash")?),
             peer_id: hash("peer_id")?,
             port,
             left: number("left", 0)?,
@@ -181,10 +181,45 @@ impl AnnounceRequest {
     }
 }
 
-/// The 20-byte SHA-1 that identifies a torrent, and the 20 self-chosen bytes that
-/// identify a client within one swarm. Same width, entirely different things —
-/// named so the maps below say which is which.
-pub type InfoHash = [u8; HASH_LEN];
+/// The 20-byte SHA-1 that identifies a torrent: raw bytes on the wire, lowercase
+/// hex wherever sharerr stores or shows it, which is what `Display` writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InfoHash([u8; HASH_LEN]);
+
+impl InfoHash {
+    pub const fn new(bytes: [u8; HASH_LEN]) -> Self {
+        Self(bytes)
+    }
+
+    /// Parse the hex form, the one sharerr stores and the Torznab feed
+    /// publishes.
+    pub fn from_hex(raw: &str) -> Option<Self> {
+        let mut out = [0u8; HASH_LEN];
+        hex::decode_to_slice(raw, &mut out).ok()?;
+        Some(Self(out))
+    }
+
+    pub const fn as_bytes(&self) -> &[u8; HASH_LEN] {
+        &self.0
+    }
+}
+
+impl TryFrom<&[u8]> for InfoHash {
+    type Error = std::array::TryFromSliceError;
+
+    fn try_from(raw: &[u8]) -> Result<Self, Self::Error> {
+        <[u8; HASH_LEN]>::try_from(raw).map(Self)
+    }
+}
+
+impl std::fmt::Display for InfoHash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+/// The 20 self-chosen bytes that identify a client within one swarm. The
+/// same width as an [`InfoHash`] and an entirely different thing.
 type PeerId = [u8; HASH_LEN];
 
 /// One swarm: the peers currently announcing for a single torrent.
@@ -542,7 +577,7 @@ pub fn scrape_bencode(files: &[(InfoHash, usize, usize)]) -> Vec<u8> {
             (b"downloaded".to_vec(), count(*complete)),
             (b"incomplete".to_vec(), count(*incomplete)),
         ]);
-        (hash.to_vec(), Value::Dict(stats))
+        (hash.as_bytes().to_vec(), Value::Dict(stats))
     });
     let files = Value::Dict(entries.collect());
     Value::Dict(BTreeMap::from([(b"files".to_vec(), files)])).encode()
@@ -557,11 +592,30 @@ fn put_int(out: &mut Vec<u8>, key: &str, value: i64) {
 // Query parsing
 // ---------------------------------------------------------------------------
 
+/// Why a `/scrape` query names no torrent to look up.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ScrapeError {
+    /// A scrape with no `info_hash` means "tell me about everything you
+    /// have", which this tracker does not answer: it would enumerate the whole
+    /// library to anyone who found the port.
+    #[error("this tracker only scrapes specific torrents")]
+    NoInfoHash,
+    #[error("info_hash must be exactly {HASH_LEN} bytes")]
+    BadLength,
+}
+
+/// The one torrent a `/scrape` query (everything after `?`, as bytes) names.
+pub fn parse_scrape(query: &[u8]) -> Result<InfoHash, ScrapeError> {
+    let params = parse_query(query);
+    let raw = params.get("info_hash").ok_or(ScrapeError::NoInfoHash)?;
+    InfoHash::try_from(raw.as_ref()).map_err(|_| ScrapeError::BadLength)
+}
+
 /// Split a query string into percent-decoded byte values.
 ///
 /// Last value wins for a repeated key, matching every other tracker. Keys are
 /// compared as UTF-8 because they always are; values never are.
-pub fn parse_query(query: &[u8]) -> HashMap<&str, Cow<'_, [u8]>> {
+fn parse_query(query: &[u8]) -> HashMap<&str, Cow<'_, [u8]>> {
     let mut params = HashMap::new();
 
     for pair in query.split(|b| *b == b'&') {
@@ -627,21 +681,19 @@ fn pack_compact(out: &mut Vec<u8>, addr: &SocketAddr) {
     out.extend_from_slice(&addr.port().to_be_bytes());
 }
 
-/// Parse a hex info hash — the form sharerr stores and the Torznab feed publishes.
-pub fn info_hash_from_hex(raw: &str) -> Option<InfoHash> {
-    let mut out = [0u8; HASH_LEN];
-    hex::decode_to_slice(raw, &mut out).ok()?;
-    Some(out)
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
 
-    fn hash(seed: u8) -> InfoHash {
+    /// Twenty copies of `seed`, for an info hash or a peer id.
+    fn hash(seed: u8) -> [u8; HASH_LEN] {
         [seed; HASH_LEN]
+    }
+
+    fn info_hash(seed: u8) -> InfoHash {
+        InfoHash(hash(seed))
     }
 
     /// A realistic query: the two 20-byte fields percent-encoded, everything else
@@ -664,7 +716,7 @@ mod tests {
 
         let request = AnnounceRequest::parse(&query(info_hash, peer_id, "")).unwrap();
 
-        assert_eq!(request.info_hash, info_hash);
+        assert_eq!(request.info_hash, InfoHash(info_hash));
         assert_eq!(request.peer_id, peer_id);
         assert_eq!(request.port, 6881);
         assert!(request.compact);
@@ -893,9 +945,9 @@ mod tests {
         swarms.announce(&seeder, "203.0.113.1:6881".parse().unwrap());
         swarms.announce(&leecher, "203.0.113.2:6881".parse().unwrap());
 
-        assert_eq!(swarms.scrape(&hash(9)), (1, 1));
+        assert_eq!(swarms.scrape(&info_hash(9)), (1, 1));
         assert_eq!(
-            swarms.scrape(&hash(8)),
+            swarms.scrape(&info_hash(8)),
             (0, 0),
             "unknown hash is empty, not an error"
         );
@@ -975,7 +1027,7 @@ mod tests {
 
     #[test]
     fn scrape_encodes_each_file_under_its_raw_hash() {
-        let encoded = scrape_bencode(&[(hash(0x41), 2, 1)]);
+        let encoded = scrape_bencode(&[(info_hash(0x41), 2, 1)]);
         let text = String::from_utf8_lossy(&encoded).into_owned();
         assert!(
             text.starts_with("d5:filesd20:AAAAAAAAAAAAAAAAAAAAd"),
@@ -1007,11 +1059,33 @@ mod tests {
 
     #[test]
     fn hex_info_hashes_convert_both_ways() {
-        let raw = hash(0xab);
         let hex = "ab".repeat(20);
-        assert_eq!(info_hash_from_hex(&hex), Some(raw));
-        assert_eq!(info_hash_from_hex("abc"), None, "wrong length");
-        assert_eq!(info_hash_from_hex(&"zz".repeat(20)), None, "not hex");
+        assert_eq!(InfoHash::from_hex(&hex), Some(info_hash(0xab)));
+        assert_eq!(info_hash(0xab).to_string(), hex);
+        assert_eq!(
+            InfoHash::from_hex(&hex.to_uppercase()),
+            Some(info_hash(0xab)),
+            "either case"
+        );
+        assert_eq!(InfoHash::from_hex("abc"), None, "wrong length");
+        assert_eq!(InfoHash::from_hex(&"zz".repeat(20)), None, "not hex");
+    }
+
+    /// A scrape names one torrent by its raw bytes; none, or the wrong width,
+    /// is refused rather than answered for everything.
+    #[test]
+    fn a_scrape_names_exactly_one_raw_info_hash() {
+        let query = format!("info_hash={}", percent_encode(&hash(0xff)));
+        assert_eq!(parse_scrape(query.as_bytes()), Ok(info_hash(0xff)));
+        assert_eq!(parse_scrape(b""), Err(ScrapeError::NoInfoHash));
+        assert_eq!(
+            parse_scrape(b"info_hash=short"),
+            Err(ScrapeError::BadLength)
+        );
+        assert_eq!(
+            ScrapeError::BadLength.to_string(),
+            "info_hash must be exactly 20 bytes"
+        );
     }
 
     #[test]
@@ -1070,7 +1144,7 @@ mod tests {
             (view.complete, view.incomplete, view.peers.len()),
             (1, 1, 2)
         );
-        assert!(swarms.snapshot(&[0; 20]).is_none());
+        assert!(swarms.snapshot(&info_hash(0)).is_none());
         let counts = swarms.counts();
         assert_eq!(counts.len(), 2);
         assert_eq!(counts.get(&seeder.info_hash), Some(&(1, 1)));

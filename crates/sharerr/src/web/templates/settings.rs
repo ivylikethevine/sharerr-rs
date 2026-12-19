@@ -341,6 +341,10 @@ pub struct GluetunSection {
     pub poll_secs_path: &'static str,
     /// What this section's input ids start with.
     pub id_prefix: &'static str,
+    /// The on/off checkbox's label and the control URL's placeholder, which
+    /// name the tunnel this poller watches.
+    pub enabled_label: &'static str,
+    pub placeholder: &'static str,
     /// What this poller last saw and last failed with, rendered for the
     /// settings page's own small status line — the fuller version lives on
     /// Diagnostics.
@@ -361,6 +365,18 @@ impl GluetunSection {
         last_error: Option<String>,
     ) -> Self {
         let (enabled_path, control_url_path, poll_secs_path) = target.config_paths();
+        let (id_prefix, enabled_label, placeholder) = match target {
+            crate::gluetun::GluetunTarget::Tracker => (
+                "gluetun",
+                "Poll gluetun",
+                "http://localhost:8000 — leave empty to disable",
+            ),
+            crate::gluetun::GluetunTarget::Client => (
+                "gluetun_client",
+                "Poll the torrent client's gluetun",
+                "http://media-gluetun:8000 — leave empty to disable",
+            ),
+        };
         Self {
             target,
             control_url,
@@ -370,10 +386,9 @@ impl GluetunSection {
             enabled_path,
             control_url_path,
             poll_secs_path,
-            id_prefix: match target {
-                crate::gluetun::GluetunTarget::Tracker => "gluetun",
-                crate::gluetun::GluetunTarget::Client => "gluetun_client",
-            },
+            id_prefix,
+            enabled_label,
+            placeholder,
             last_observed,
             last_error,
         }

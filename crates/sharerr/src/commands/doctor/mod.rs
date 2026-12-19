@@ -123,7 +123,7 @@ impl Report {
 }
 
 /// Prints up to [`MAX_LISTED`] items via `show`, then a "... and N more" line
-/// for the rest — the truncation shape both `check_paths` overflow reports
+/// for the rest — the truncation shape both `report_paths` overflow reports
 /// share.
 fn report_capped<T>(
     report: &mut Report,
@@ -199,26 +199,57 @@ async fn checks(
     config_summary(config, &mut report);
 
     report.section("vault");
-    let (vault, torrent_credential) = check_vault(config, &mut report);
+    // Off the runtime: opening the vault is an Argon2 derivation, and a
+    // running instance answers `/health` on the same runtime.
+    let opened = {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || crate::secrets::open_vault(&config))
+            .await
+            .unwrap_or_else(|err| Err(anyhow::anyhow!("the vault task panicked: {err}")))
+    };
+    let (vault, torrent_credential) = check_vault(config, opened, &mut report);
 
     report.section("database");
     check_database(config, served, &mut report).await;
 
+    // The *arr probes and the library scan run together, the walks off the
+    // runtime, the same gather the diagnostics page renders.
+    let secret = |key: &'static str| vault_secret(vault.as_ref(), key);
+    let snapshot = checks::snapshot(config, &secret).await;
+
     let mut discovered = Vec::new();
-    let sources = config.configured_sources();
-    for kind in sources.iter().copied() {
+    for (kind, outcome) in snapshot.sources {
         // `service()` is Some for everything `configured_sources` returned.
         let Some(service) = config.service(kind) else {
             continue;
         };
         report.section(kind.as_str());
-        discovered.extend(check_arr(kind, service, config, vault.as_ref(), fix, &mut report).await);
+        discovered.extend(
+            report_arr(
+                kind,
+                service,
+                config,
+                outcome,
+                vault.as_ref(),
+                fix,
+                &mut report,
+            )
+            .await,
+        );
     }
-    for library in &config.library {
-        report.section(&format!("library {}", library.path.display()));
-        discovered.extend(check_library(library, &mut report));
+    match snapshot.libraries {
+        checks::LibraryScan::Scanned(scanned) => {
+            for (library, outcome) in scanned {
+                report.section(&format!("library {}", library.path.display()));
+                discovered.extend(report_library(&library, outcome, &mut report));
+            }
+        }
+        checks::LibraryScan::Panicked(reason) => {
+            report.section("libraries");
+            report.fail(format!("the library scan did not complete: {reason}"));
+        }
     }
-    if sources.is_empty() && config.library.is_empty() {
+    if config.configured_sources().is_empty() && config.library.is_empty() {
         report.section("library sources");
         report
             .fail("no *arr app or [[library]] directory is configured — there is nothing to share");
@@ -249,7 +280,7 @@ async fn checks(
     check_reachability(config, &mut report).await;
 
     report.section("paths");
-    check_paths(config, &discovered, &mut report);
+    report_paths(config, &snapshot.paths, &mut report);
 
     if args.suggest_paths {
         report.section("path suggestions");
@@ -290,14 +321,15 @@ fn summarize(failures: usize, warnings: usize, quiet: bool) -> Result<()> {
 
 // ------------------------------------------------------------------ vault
 
-/// Open the vault and report which keys are present. Also hands back the
+/// Report on the vault `opened` and which keys it holds. Also hands back the
 /// torrent client's resolved credential, so the client section can use the
 /// one this section already diagnosed instead of resolving it a second time.
 fn check_vault(
     config: &Config,
+    opened: anyhow::Result<Vault>,
     report: &mut Report,
 ) -> (Option<Vault>, Option<checks::TorrentCredential>) {
-    let vault = match crate::secrets::open_vault(config) {
+    let vault = match opened {
         Ok(vault) => vault,
         Err(err) => {
             // `{:#}` renders anyhow's context chain, which already names the
@@ -381,11 +413,21 @@ fn fail_missing(report: &mut Report, key: &str) {
     report.fail(format!("{key} is missing — {}", fix_hint(key)));
 }
 
-/// Report that `key` could not be read from the vault, with the cause chain —
-/// vault errors wrap a source (a decryption or I/O failure), and that source is
-/// what actually tells the operator what to go and fix.
-fn fail_unreadable(report: &mut Report, key: &str, err: impl std::error::Error) {
-    report.fail(format!("{key} could not be read: {}", error_chain(&err)));
+/// A stored secret as [`checks::snapshot`] takes one, with this command's
+/// wording for a vault that did not open or could not be read. An unreadable
+/// key carries the cause chain: vault errors wrap a source (a decryption or
+/// I/O failure), and that source is what tells the operator what to fix.
+fn vault_secret(vault: Option<&Vault>, key: &'static str) -> Result<Option<SecretString>, String> {
+    let Some(vault) = vault else {
+        // The vault section already said why it could not be opened; do not
+        // restate it, but do record that this check could not run.
+        return Err(format!(
+            "skipped: {key} is unreadable until the vault opens"
+        ));
+    };
+    vault
+        .get(key)
+        .map_err(|err| format!("{key} could not be read: {}", error_chain(&err)))
 }
 
 /// Fetch an *optional* secret without reporting its absence.
@@ -401,24 +443,19 @@ fn quiet_credential(vault: Option<&Vault>, key: &str) -> Option<SecretString> {
 /// **exactly once**. A read error and a missing entry have different fixes,
 /// and reporting a decryption failure as a missing value sends the operator
 /// the wrong way.
-fn credential(vault: Option<&Vault>, key: &str, report: &mut Report) -> Option<SecretString> {
-    let Some(vault) = vault else {
-        // The vault section already said why it could not be opened; do not
-        // restate it, but do record that this check could not run.
-        report.fail(format!(
-            "skipped: {key} is unreadable until the vault opens"
-        ));
-        return None;
-    };
-
-    match vault.get(key) {
+fn credential(
+    vault: Option<&Vault>,
+    key: &'static str,
+    report: &mut Report,
+) -> Option<SecretString> {
+    match vault_secret(vault, key) {
         Ok(Some(value)) => Some(value),
         Ok(None) => {
             fail_missing(report, key);
             None
         }
-        Err(err) => {
-            fail_unreadable(report, key, err);
+        Err(reason) => {
+            report.fail(reason);
             None
         }
     }
@@ -458,10 +495,12 @@ async fn check_database(
 
 // ------------------------------------------------------------------ *arr
 
-async fn check_arr(
+/// Report one *arr source's `outcome`, handing back the items it found.
+async fn report_arr(
     kind: MediaSource,
     service: &ServiceConfig,
     config: &Config,
+    outcome: ArrOutcome,
     vault: Option<&Vault>,
     fix: bool,
     report: &mut Report,
@@ -471,31 +510,14 @@ async fn check_arr(
         return Vec::new();
     };
 
-    // `credential` reports its own failure, in this command's voice and with the
-    // `vault set` hint. Handing `checks` an `Ok(None)` afterwards would report it a
-    // second time, so a missing credential short-circuits here instead.
-    let Some(arr_credential) = credential(vault, key_name, report) else {
-        return Vec::new();
-    };
-
-    // Cloned before the first check consumes it: `--fix` needs a live credential
-    // to create the tag with, and re-deriving it from the vault a second time
-    // would mean opening it twice for one command.
-    let credential_for_fix = arr_credential.clone();
-
-    let outcome = checks::check_arr(
-        kind,
-        Some(&service.url),
-        Ok(Some(arr_credential)),
-        &config.tag,
-    )
-    .await;
-
     // `TagMissing` is the one mechanical case `--fix` can close here: creating
     // the tag turns it into `TagUnused` (or `Ready`, if content already carries
     // it by the time this runs) without a restart or a second invocation.
-    if fix && let ArrOutcome::TagMissing { .. } = &outcome {
-        fix_missing_tag(kind, service, config, credential_for_fix, report).await;
+    if fix
+        && let ArrOutcome::TagMissing { .. } = &outcome
+        && let Some(credential) = quiet_credential(vault, key_name)
+    {
+        fix_missing_tag(kind, service, config, credential, report).await;
         return Vec::new();
     }
 
@@ -548,11 +570,12 @@ async fn check_arr(
         ArrOutcome::Unreachable(reason) => {
             report.fail(format!("{} could not be reached: {reason}", service.url));
         }
+        ArrOutcome::NoCredential => fail_missing(report, key_name),
         ArrOutcome::BadUrl(reason)
         | ArrOutcome::Failed(reason)
         | ArrOutcome::CredentialUnreadable(reason) => report.fail(reason),
-        // Both are unreachable from here: the credential was resolved above.
-        ArrOutcome::NotConfigured | ArrOutcome::NoCredential => {}
+        // Unreachable from here: only configured sources are probed.
+        ArrOutcome::NotConfigured => {}
     }
     Vec::new()
 }
@@ -588,11 +611,13 @@ async fn fix_missing_tag(
 
 // ------------------------------------------------------------------ library
 
-fn check_library(
+/// Report one `[[library]]` scan's `outcome`, handing back the items it found.
+fn report_library(
     library: &sharerr_core::config::LibraryConfig,
+    outcome: DirOutcome,
     report: &mut Report,
 ) -> Vec<Discovered> {
-    match checks::check_library(library) {
+    match outcome {
         DirOutcome::Missing => {
             report.fail(format!(
                 "{} does not exist as sharerr sees it — check the mount",
@@ -920,7 +945,7 @@ fn describe_advertised(config: &Config) -> String {
 ///
 /// A file has up to three absolute paths at once, and a mismatch between them is
 /// the most likely cause of a sync that appears to work and shares nothing.
-fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) {
+fn report_paths(config: &Config, paths: &checks::PathReport, report: &mut Report) {
     if config.path_map.is_empty() {
         report.info("no path_map configured — all three views are assumed identical");
     } else {
@@ -930,15 +955,13 @@ fn check_paths(config: &Config, discovered: &[Discovered], report: &mut Report) 
         ));
     }
 
-    if discovered.is_empty() {
+    if paths.checked == 0 {
         report.info("nothing tagged, so there are no paths to resolve");
         return;
     }
 
     // Resolution itself is shared with the web UI — see `crate::checks`. Only the
     // wording below belongs to this command.
-    let paths = checks::check_paths(config, discovered);
-
     report_capped(
         report,
         &paths.invalid,

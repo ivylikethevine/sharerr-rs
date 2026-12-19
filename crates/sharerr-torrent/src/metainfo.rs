@@ -73,6 +73,14 @@ impl Torrent {
         })
     }
 
+    /// Point this torrent at `announce`: its primary as `announce`, and BEP
+    /// 12's list only when there is more than one tier. The info dictionary,
+    /// and so the info hash, is untouched.
+    pub fn set_announce(&mut self, announce: &crate::AnnounceSet) {
+        self.announce = Some(announce.primary().to_string());
+        self.announce_list = announce.tier_list();
+    }
+
     /// Canonical bytes for this torrent.
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {

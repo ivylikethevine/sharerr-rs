@@ -648,10 +648,7 @@ fn summary(hash: &str, save_path: &str, content_path: &str) -> TorrentSummary {
         save_path: save_path.to_owned(),
         content_path: content_path.to_owned(),
         is_seeding: true,
-        is_stopped: false,
-        ratio: None,
-        ratio_limit: None,
-        upload_limit_kib: None,
+        ..TorrentSummary::default()
     }
 }
 

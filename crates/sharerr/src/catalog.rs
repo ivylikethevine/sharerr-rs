@@ -173,7 +173,7 @@ fn entries_from(base: &str, catalog: Catalog) -> Vec<CatalogEntry> {
         .into_iter()
         .take(MAX_ENTRIES)
         .filter_map(|raw| serde_json::from_value::<CatalogItem>(raw).ok())
-        .filter(|item| sharerr_torrent::announce::info_hash_from_hex(&item.info_hash).is_some())
+        .filter(|item| sharerr_torrent::InfoHash::from_hex(&item.info_hash).is_some())
         .map(|item| {
             let info_hash = item.info_hash.to_ascii_lowercase();
             CatalogEntry {

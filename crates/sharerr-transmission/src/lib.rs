@@ -25,7 +25,7 @@
 
 use async_trait::async_trait;
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sharerr_client::{
     AddRequest, ClientError, ClientKind, Result, RpcConnection, SeedingLimits, SessionSlot,
@@ -82,7 +82,10 @@ impl TransmissionClient {
     /// rotated token — a proxy stripping the header, most likely — and looping on
     /// it would turn a misconfiguration into a hang.
     async fn rpc(&self, method: &str, arguments: Value) -> Result<Value> {
-        let body = json!({ "method": method, "arguments": arguments });
+        let body = Request {
+            method,
+            arguments: &arguments,
+        };
 
         for attempt in 0..2 {
             let mut request = self.connection.post().json(&body);
@@ -152,6 +155,13 @@ impl TransmissionClient {
             .await
             .map(|_| ())
     }
+}
+
+/// One RPC call's body, borrowing its arguments rather than copying them.
+#[derive(Serialize)]
+struct Request<'a> {
+    method: &'a str,
+    arguments: &'a Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -467,13 +477,23 @@ mod tests {
     use super::*;
     use base64::Engine as _;
     use sharerr_testkit::mock::{body_json, calls, urls};
-    use wiremock::matchers::{header_exists, method, path};
+    use wiremock::matchers::{body_string_contains, header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     fn client(server: &MockServer) -> TransmissionClient {
-        let base = sharerr_testkit::mock::base_url(server);
+        client_at(&sharerr_testkit::mock::base_url(server))
+    }
+
+    fn client_at(base: &Url) -> TransmissionClient {
         let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap()
+        TransmissionClient::new(base, &user, SecretString::from(pw)).unwrap()
+    }
+
+    /// An RPC request carrying the session id, so one past the handshake.
+    fn after_handshake() -> wiremock::MockBuilder {
+        Mock::given(method("POST"))
+            .and(path("/transmission/rpc"))
+            .and(header_exists(SESSION_HEADER))
     }
 
     fn ok_body(arguments: Value) -> Value {
@@ -501,9 +521,7 @@ mod tests {
     async fn mount_handshake_then(server: &MockServer, body: Value) {
         mount_handshake(server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_json(body))
             .mount(server)
             .await;
@@ -537,10 +555,7 @@ mod tests {
 
     #[tokio::test]
     async fn nothing_listening_is_reported_as_unreachable() {
-        let base = sharerr_testkit::net::closed_url();
-        // The socket is a closed port, so no request is ever built from these.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap();
+        let client = client_at(&sharerr_testkit::net::closed_url());
 
         let err = client.version().await.unwrap_err();
         assert!(err.is_unreachable(), "{err}");
@@ -692,11 +707,9 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains(
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains(
                 "http://new.example:41234/announce\\n\\nhttp://old.example:8477/announce",
             ))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
@@ -775,10 +788,8 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-add"))
+        after_handshake()
+            .and(body_string_contains("torrent-add"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-added": { "id": 7, "hashString": "abc123" } }),
             )))
@@ -786,13 +797,11 @@ mod tests {
             .mount(&server)
             .await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains("uploadLimit"))
-            .and(wiremock::matchers::body_string_contains("seedRatioLimit"))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("uploadLimit"))
+            .and(body_string_contains("seedRatioLimit"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)
@@ -813,17 +822,11 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains(
-                "\"uploadLimited\":true",
-            ))
-            .and(wiremock::matchers::body_string_contains(
-                "\"uploadLimit\":512",
-            ))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("\"uploadLimited\":true"))
+            .and(body_string_contains("\"uploadLimit\":512"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)
@@ -881,9 +884,7 @@ mod tests {
 
         // Exactly one call expected after the handshake — an unwanted
         // torrent-set would push this past 1 and fail verification on drop.
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-added": { "hashString": "abc123" } }),
             )))
@@ -902,10 +903,8 @@ mod tests {
     /// last segment rather than appending to it.
     #[test]
     fn a_subpath_base_url_keeps_its_prefix() {
-        let base = Url::parse("http://box.lan/transmission-proxy").unwrap();
         // This test only checks URL-join behavior; no request is ever sent.
-        let (user, pw) = sharerr_testkit::mock::rpc_credentials();
-        let client = TransmissionClient::new(&base, &user, SecretString::from(pw)).unwrap();
+        let client = client_at(&Url::parse("http://box.lan/transmission-proxy").unwrap());
         assert!(
             format!("{client:?}").contains("http://box.lan/transmission-proxy/transmission/rpc"),
             "{client:?}"
@@ -943,9 +942,7 @@ mod tests {
     async fn a_body_that_is_not_json_is_reported_as_malformed() {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
+        after_handshake()
             .respond_with(ResponseTemplate::new(200).set_body_string("<html>nope</html>"))
             .mount(&server)
             .await;
@@ -996,21 +993,17 @@ mod tests {
         let server = MockServer::start().await;
         mount_handshake(&server).await;
 
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-add"))
+        after_handshake()
+            .and(body_string_contains("torrent-add"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(
                 json!({ "torrent-duplicate": { "id": 7, "hashString": "abc123" } }),
             )))
             .expect(1)
             .mount(&server)
             .await;
-        Mock::given(method("POST"))
-            .and(path("/transmission/rpc"))
-            .and(header_exists(SESSION_HEADER))
-            .and(wiremock::matchers::body_string_contains("torrent-set"))
-            .and(wiremock::matchers::body_string_contains("abc123"))
+        after_handshake()
+            .and(body_string_contains("torrent-set"))
+            .and(body_string_contains("abc123"))
             .respond_with(ResponseTemplate::new(200).set_body_json(ok_body(json!({}))))
             .expect(1)
             .mount(&server)

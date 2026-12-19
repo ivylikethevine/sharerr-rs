@@ -167,7 +167,7 @@ pub async fn page(State(state): State<WebState>, Query(query): Query<ItemsQuery>
         .into_iter()
         .map(|(info_hash, (complete, incomplete))| {
             (
-                hex::encode(info_hash),
+                info_hash.to_string(),
                 SwarmCount {
                     complete,
                     incomplete,
@@ -955,7 +955,7 @@ fn redirect_with_error(source: MediaSource, file_id: i64, message: &str) -> Resp
 /// The tracker's own live view of this item's swarm — `None` before a
 /// torrent exists or when nobody is announcing right now.
 fn swarm_for(state: &WebState, item: &SharedItem) -> Option<SwarmRow> {
-    let hash = sharerr_torrent::announce::info_hash_from_hex(item.info_hash.as_deref()?)?;
+    let hash = sharerr_torrent::InfoHash::from_hex(item.info_hash.as_deref()?)?;
     let swarm = state.serve.swarms().snapshot(&hash)?;
 
     let (peers, more) = super::topology::capped_peers(&swarm.peers);
@@ -1065,8 +1065,8 @@ async fn build_detail(
         can_retry: item.state == ShareState::Failed,
         can_rebuild: item.info_hash.is_some(),
         can_unshare: item.state != ShareState::Unshared,
-        message_failed: query.error.is_some(),
-        message: query.ok.or(query.error),
+        error: query.error,
+        ok: query.ok,
     }
 }
 

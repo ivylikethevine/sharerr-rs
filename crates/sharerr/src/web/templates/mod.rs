@@ -224,13 +224,14 @@ mod tests {
         let templates = [include_str!("settings.html"), include_str!("macros.html")];
         let mut found = std::collections::BTreeSet::new();
 
+        // No `ui::` prefix: `macros.html` calls its own macros unqualified.
         for line in templates.iter().flat_map(|template| template.lines()) {
             let mut rest = line;
             while let Some(at) = rest
-                .find("call ui::lock_attr(locks, \"")
-                .or_else(|| rest.find("call ui::locked(locks, \""))
-                .or_else(|| rest.find("call ui::text_field(locks, \""))
-                .or_else(|| rest.find("call ui::check_field(locks, \""))
+                .find("lock_attr(locks, \"")
+                .or_else(|| rest.find("locked(locks, \""))
+                .or_else(|| rest.find("text_field(locks, \""))
+                .or_else(|| rest.find("check_field(locks, \""))
             {
                 let after = &rest[at..];
                 let Some(open) = after.find('"') else { break };

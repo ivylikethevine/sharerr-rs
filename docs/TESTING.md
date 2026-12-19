@@ -350,9 +350,10 @@ Survivors left on purpose after each crate's last run, at `-j 4`
   test above a 1 MiB cap needs a friend's `.torrent` of that size.
 - **`sharerr`, `sync/seed.rs`, shard 1/2**: 46 mutants in 52 minutes at
   `-j 2` (8CPU/15GB) against a 122-second baseline suite; 44 caught, 1
-  unviable, 1 left. Equivalent: `>` to `>=` in `with_upstream` (a single
-  tier then also goes out as a one-tier `announce-list` naming the same URL,
-  which BEP 12 reads the same).
+  unviable, 1 left. Equivalent: `>` to `>=` on `with_upstream`'s tier count,
+  a check now `AnnounceSet::tier_list`'s (a single tier then also goes out as
+  a one-tier `announce-list` naming the same URL, which BEP 12 reads the
+  same).
 - **`sharerr`, `library.rs`, shard 0/2**: 42 mutants in 47 minutes at
   `-j 2` (8CPU/15GB) against a 109-second baseline suite; 30 caught, 5 left.
   Equivalent: `walk`'s `depth > 0` guard to `true` and `>` to `>=` (`scan`

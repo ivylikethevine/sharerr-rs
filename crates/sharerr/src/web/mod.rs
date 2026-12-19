@@ -1239,7 +1239,7 @@ mod tests {
     async fn a_live_swarm_has_no_quiet_since() {
         let (_dir, serve) = unconfigured();
         let request = sharerr_torrent::AnnounceRequest {
-            info_hash: [7; 20],
+            info_hash: sharerr_torrent::InfoHash::new([7; 20]),
             peer_id: [1; 20],
             port: 6881,
             left: 0,

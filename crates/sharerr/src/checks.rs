@@ -188,12 +188,8 @@ impl PathReport {
     }
 }
 
-/// Resolve every discovered file through the configured mapping and summarise it.
-///
-/// Touches the filesystem — `exists()` per file — which is the entire point: a
-/// mapping that looks plausible and resolves to nothing is the failure being
-/// hunted. Only sharerr's own view can be checked this way; the qBittorrent view
-/// is another container's filesystem and has to be verified against qBittorrent.
+/// [`check_paths_of`] over `discovered` and `config`'s mapping, for tests.
+#[cfg(test)]
 pub fn check_paths(config: &Config, discovered: &[Discovered]) -> PathReport {
     check_paths_of(
         config.path_map.len(),
@@ -204,11 +200,17 @@ pub fn check_paths(config: &Config, discovered: &[Discovered]) -> PathReport {
     )
 }
 
-/// [`check_paths`] over just the two things it needs per file — where the
-/// path came from and the path itself — so a caller that already holds the
-/// discovered items borrowed elsewhere (see [`snapshot`]) does not have to
-/// clone every one of them, and the whole `Config`, to run the walk on a
-/// blocking thread.
+/// Resolve every discovered file through the configured mapping and summarise it.
+///
+/// Touches the filesystem — `exists()` per file — which is the entire point: a
+/// mapping that looks plausible and resolves to nothing is the failure being
+/// hunted. Only sharerr's own view can be checked this way; the qBittorrent view
+/// is another container's filesystem and has to be verified against qBittorrent.
+///
+/// Takes just the two things it needs per file — where the path came from and
+/// the path itself — so [`snapshot`], which holds the discovered items
+/// borrowed, does not clone every one of them, and the whole `Config`, to run
+/// the walk on a blocking thread.
 pub fn check_paths_of<'a>(
     rules: usize,
     resolver: &PathResolver,

@@ -12,9 +12,7 @@ fn summary(hash: &str, seeding: bool) -> sharerr_client::TorrentSummary {
         content_path: "/downloads/whatever".to_owned(),
         is_seeding: seeding,
         is_stopped: !seeding,
-        ratio: None,
-        ratio_limit: None,
-        upload_limit_kib: None,
+        ..sharerr_client::TorrentSummary::default()
     }
 }
 
@@ -831,7 +829,7 @@ async fn instance_lines_waits_on_gluetun_before_anything_is_observed() {
 
 fn announce_request(hash: &str, peer_id: [u8; 20]) -> sharerr_torrent::AnnounceRequest {
     sharerr_torrent::AnnounceRequest {
-        info_hash: sharerr_torrent::announce::info_hash_from_hex(hash).unwrap(),
+        info_hash: sharerr_torrent::InfoHash::from_hex(hash).unwrap(),
         peer_id,
         port: 6881,
         left: 0,
