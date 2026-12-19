@@ -258,13 +258,18 @@ impl FakeQbit {
                 .respond_with(move |request: &Request| {
                     let body = mock::body_text(request);
                     let mut state = state.lock().unwrap();
-                    let hash = form_field(&body, "hashes=").unwrap_or_default().to_owned();
-                    if let Some(t) = state.torrents.iter_mut().find(|t| t.hash == hash) {
-                        if let Some(limit) = form_field(&body, "limit=") {
-                            t.up_limit = limit.parse().unwrap_or(-1);
-                        }
-                        if let Some(ratio) = form_field(&body, "ratioLimit=") {
-                            t.ratio_limit = ratio.parse().unwrap_or(-2.0);
+                    // Several torrents in one call, `|`-joined (form-encoded).
+                    let hashes = form_field(&body, "hashes=")
+                        .unwrap_or_default()
+                        .replace("%7C", "|");
+                    for hash in hashes.split('|') {
+                        if let Some(t) = state.torrents.iter_mut().find(|t| t.hash == hash) {
+                            if let Some(limit) = form_field(&body, "limit=") {
+                                t.up_limit = limit.parse().unwrap_or(-1);
+                            }
+                            if let Some(ratio) = form_field(&body, "ratioLimit=") {
+                                t.ratio_limit = ratio.parse().unwrap_or(-2.0);
+                            }
                         }
                     }
                     state.limits_set.push(body);
@@ -433,12 +438,8 @@ impl StubTracker {
     }
 }
 
-#[async_trait]
 impl TrackerProvider for StubTracker {
-    async fn ensure_ready(&self) -> sharerr_torrent::Result<()> {
-        Ok(())
-    }
-    async fn announce_set(&self) -> sharerr_torrent::Result<sharerr_torrent::AnnounceSet> {
+    fn announce_set(&self) -> sharerr_torrent::Result<sharerr_torrent::AnnounceSet> {
         Ok(sharerr_torrent::AnnounceSet::single(
             self.0.lock().unwrap().clone(),
         ))
@@ -1062,8 +1063,12 @@ async fn a_changed_seeding_goal_reaches_torrents_already_seeding_once() {
     let set = h.qbit.snapshot().limits_set;
     assert_eq!(
         set.len(),
-        seeding * 2,
-        "one setUploadLimit and one setShareLimits per seeding torrent: {set:?}"
+        2,
+        "one setUploadLimit and one setShareLimits for every seeding torrent at once: {set:?}"
+    );
+    assert!(
+        set.iter().all(|b| b.matches("%7C").count() == seeding - 1),
+        "each call names every seeding torrent: {set:?}"
     );
     assert!(
         set.iter().any(|b| b.contains("limit=256000")),
@@ -1077,11 +1082,11 @@ async fn a_changed_seeding_goal_reaches_torrents_already_seeding_once() {
 
     // The same syncer again: already applied, nothing more on the wire.
     changed.run(false).await.unwrap();
-    assert_eq!(h.qbit.snapshot().limits_set.len(), seeding * 2);
+    assert_eq!(h.qbit.snapshot().limits_set.len(), 2);
 
     // A restart with the same goal: the client reports it, so nothing to do.
     h.rebuilt_with_seeding(goal).run(false).await.unwrap();
-    assert_eq!(h.qbit.snapshot().limits_set.len(), seeding * 2);
+    assert_eq!(h.qbit.snapshot().limits_set.len(), 2);
 
     // What the store holds is the limit now in force, not the stale reading.
     for item in h.syncer.store().all_items().await.unwrap() {
@@ -1101,8 +1106,8 @@ async fn a_changed_seeding_goal_reaches_torrents_already_seeding_once() {
     let set = h.qbit.snapshot().limits_set;
     assert_eq!(
         set.len(),
-        seeding * 3,
-        "one setUploadLimit per torrent: {set:?}"
+        3,
+        "one setUploadLimit for every torrent at once: {set:?}"
     );
     assert!(set.iter().any(|b| b.contains("limit=102400")), "{set:?}");
     for torrent in h.qbit.snapshot().live {
@@ -1114,7 +1119,7 @@ async fn a_changed_seeding_goal_reaches_torrents_already_seeding_once() {
         .run(false)
         .await
         .unwrap();
-    assert_eq!(h.qbit.snapshot().limits_set.len(), seeding * 3);
+    assert_eq!(h.qbit.snapshot().limits_set.len(), 3);
 }
 
 /// An adopted torrent carries the operator's own limits; a configured goal
@@ -1578,6 +1583,7 @@ async fn a_path_that_cannot_be_resolved_still_leaves_a_row_to_fail() {
                 live: &HashMap::new(),
                 torrents: &[],
                 origins: &HashMap::new(),
+                limits_applied: &std::collections::HashSet::new(),
                 dry_run: false,
             },
             None,
@@ -2536,10 +2542,9 @@ fn build_succeeds_with_a_configured_library_and_torrent_client() {
 
 #[test]
 fn build_client_reports_the_missing_password_alone_when_theres_no_api_key_option() {
-    // Transmission (and rtorrent) have no `primary_credential` at all, so their "missing
-    // credential" message is the `(None, Some(password))` arm — distinct from
-    // qBittorrent's `(Some(api), None)` arm covered by
-    // `build_client_fails_naming_the_missing_key_for_the_selected_backend`.
+    // Transmission's credential is a password, so the message names it, as
+    // `build_client_fails_naming_the_missing_key_for_the_selected_backend`
+    // checks qBittorrent's API key is named.
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_in(&dir);
     let config = Config {
@@ -3150,13 +3155,14 @@ fn quiet_test_clock() -> u16 {
     QUIET_TEST_MINUTE.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Inside the window every torrent sharerr built takes the quiet cap once;
-/// crossing back out puts the normal cap back, once.
+/// Inside the window every torrent sharerr built takes the quiet cap once,
+/// in one call; crossing back out puts the normal cap back, once.
 #[tokio::test]
 async fn quiet_hours_swap_the_upload_cap_at_each_edge() {
     let h = tagged_harness().await;
     h.syncer.run(false).await.unwrap();
     let seeding = h.qbit.snapshot().live.len();
+    let names_every_torrent = |body: &String| body.matches("%7C").count() == seeding - 1;
 
     QUIET_TEST_MINUTE.store(2 * 60, std::sync::atomic::Ordering::SeqCst);
     let syncer = h
@@ -3170,19 +3176,22 @@ async fn quiet_hours_swap_the_upload_cap_at_each_edge() {
 
     syncer.run(false).await.unwrap();
     let set = h.qbit.snapshot().limits_set;
-    assert_eq!(set.len(), seeding, "{set:?}");
-    assert!(set.iter().all(|b| b.contains("limit=10240")), "{set:?}");
+    assert_eq!(set.len(), 1, "{set:?}");
+    assert!(
+        set[0].contains("limit=10240") && names_every_torrent(&set[0]),
+        "{set:?}"
+    );
 
     // Still inside: nothing more is sent.
     syncer.run(false).await.unwrap();
-    assert_eq!(h.qbit.snapshot().limits_set.len(), seeding);
+    assert_eq!(h.qbit.snapshot().limits_set.len(), 1);
 
     QUIET_TEST_MINUTE.store(8 * 60, std::sync::atomic::Ordering::SeqCst);
     syncer.run(false).await.unwrap();
     let set = h.qbit.snapshot().limits_set;
-    assert_eq!(set.len(), seeding * 2, "{set:?}");
+    assert_eq!(set.len(), 2, "{set:?}");
     assert!(
-        set[seeding..].iter().all(|b| b.contains("limit=102400")),
+        set[1].contains("limit=102400") && names_every_torrent(&set[1]),
         "{set:?}"
     );
 }

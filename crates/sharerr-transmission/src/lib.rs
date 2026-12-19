@@ -24,7 +24,6 @@
 //! applied by this crate rather than by the server — see [`TransmissionClient::list`].
 
 use async_trait::async_trait;
-use base64::Engine as _;
 use secrecy::SecretString;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -170,8 +169,7 @@ struct Envelope {
 /// names the call instead.
 ///
 /// The `{ "torrents": [...] }` envelope every `torrent-get` reply wraps its
-/// rows in — one wire shape three different result types shared, previously
-/// declared three times over.
+/// rows in, shared by the three result types.
 #[derive(Debug, Deserialize)]
 struct Torrents<T> {
     // `default = "Vec::new"` rather than a bare `default`: the latter needs
@@ -341,7 +339,7 @@ impl TorrentClient for TransmissionClient {
     }
 
     async fn add(&self, request: &AddRequest<'_>) -> Result<()> {
-        let metainfo = base64::engine::general_purpose::STANDARD.encode(request.data);
+        let metainfo = sharerr_client::base64(request.data);
 
         // Category and tags both become labels — Transmission has one flat list and
         // no notion of a category.
@@ -398,10 +396,10 @@ impl TorrentClient for TransmissionClient {
         .map(|_| ())
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
         // Carrying only the fields with an opinion — a `None` field is left as
         // the torrent has it.
-        let mut arguments = json!({ "ids": [hash] });
+        let mut arguments = json!({ "ids": hashes });
         if let Some(kib) = limits.upload_limit_kib {
             arguments["uploadLimit"] = json!(kib);
             arguments["uploadLimited"] = json!(true);
@@ -467,6 +465,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use base64::Engine as _;
     use sharerr_testkit::mock::{body_json, calls, urls};
     use wiremock::matchers::{header_exists, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};

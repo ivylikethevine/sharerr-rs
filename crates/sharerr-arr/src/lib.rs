@@ -38,6 +38,9 @@ pub(crate) const DISCOVERY_CONCURRENCY: usize = 8;
 
 use futures::stream::{self, StreamExt, TryStreamExt};
 
+/// What a walk found: each tagged entity's tags, once, with the files under it.
+pub(crate) type Walked = Vec<(Vec<i64>, Vec<Discovered>)>;
+
 /// An *arr entity at the level the sharerr tag is applied — a series, movie,
 /// artist, or author.
 pub(crate) trait Tagged {

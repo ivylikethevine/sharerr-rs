@@ -117,8 +117,9 @@ impl TorrentClient for QbitClient {
         self.lift(self.add_torrent_trackers(hash, urls).await)
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
-        self.lift(self.set_torrent_limits(hash, limits).await)
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
+        // qBittorrent takes several hashes in one call, `|`-joined.
+        self.lift(self.set_torrent_limits(&hashes.join("|"), limits).await)
     }
 
     async fn export(&self, hash: &str) -> Result<Option<Vec<u8>>> {

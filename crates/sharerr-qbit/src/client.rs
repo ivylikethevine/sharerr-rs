@@ -198,8 +198,9 @@ impl QbitClient {
         path: &str,
         build: impl FnOnce(RequestBuilder) -> RequestBuilder + Send,
     ) -> Result<T> {
-        let body = self.send_ok(method, path, build).await?;
-        serde_json::from_str(&body).map_err(|source| QbitError::Decode {
+        let response = self.send_checked(method, path, build).await?;
+        let body = response.bytes().await.unwrap_or_default();
+        serde_json::from_slice(&body).map_err(|source| QbitError::Decode {
             path: path.to_owned(),
             source,
         })

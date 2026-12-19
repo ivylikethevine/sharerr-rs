@@ -204,7 +204,7 @@
         <td class="nowrap">{% if let Some(n) = peer.sharing %}{{ n }} item(s){% if !peer.sharing_size.is_empty() %} <span class="hint">· {{ peer.sharing_size }}</span>{% endif %}{% else %}<span class="hint">—</span>{% endif %}</td>
         <td class="nowrap" title="{{ peer.created_absolute }}">{{ peer.created }}</td>
         {# Never seen: the step they are on, linking to the checklist on their card, instead of a bare "never". #}
-        <td class="nowrap"{% if !peer.last_seen_absolute.is_empty() %} title="{{ peer.last_seen_absolute }}"{% endif %}>{% if peer.last_seen_absolute.is_empty() && !peer.revoked %}<a href="#friend-{{ peer.id }}" title="They have the key but have not used it yet; the card below says which step is next">setting up, {{ peer.setup_done }}/{{ peer.setup.len() }}</a>{% else %}{{ peer.last_seen }}{% endif %}</td>
+        <td class="nowrap"{% if !peer.last_seen_absolute.is_empty() %} title="{{ peer.last_seen_absolute }}"{% endif %}>{% if peer.last_seen_absolute.is_empty() && !peer.revoked %}<a href="#friend-{{ peer.id }}" title="They have the key but have not used it yet; the card below says which step is next">setting up, {{ peer.setup_done() }}/{{ peer.setup.len() }}</a>{% else %}{{ peer.last_seen }}{% endif %}</td>
         <td class="nowrap">{% if !peer.served.is_empty() %}{{ peer.served }}{% if !peer.shared_on.is_empty() %} <span class="hint" title="What their client reports having passed on to other peers">· {{ peer.shared_on }} on</span>{% endif %}{% else %}<span class="hint">—</span>{% endif %}</td>
         <td class="nowrap">
           {% if let Some(pubkey) = peer.pubkey_short %}

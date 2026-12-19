@@ -203,6 +203,8 @@ struct PassContext<'a> {
     torrents: &'a [sharerr_client::TorrentSummary],
     /// Which friend's swarm each item joined, for those that did.
     origins: &'a HashMap<(MediaSource, i64), ItemOrigin>,
+    /// The torrents this pass sent the configured seeding limits to.
+    limits_applied: &'a HashSet<String>,
     dry_run: bool,
 }
 
@@ -460,8 +462,9 @@ impl Syncer {
         Ok(())
     }
 
-    /// Bring one already-seeding torrent's limits into line with `[seeding]`,
-    /// once per syncer lifetime. Returns whether anything was sent.
+    /// Bring the already-seeding torrents' limits into line with `[seeding]`,
+    /// each once per syncer lifetime, in one batch. Returns the hashes the
+    /// goal was sent to.
     ///
     /// The cap and ratio used to bind at add time only; this is what makes a
     /// later change reach the torrents already seeding. Gated three ways:
@@ -474,38 +477,62 @@ impl Syncer {
     ///   restart's first pass off the wire for every torrent already right —
     ///   a client that cannot report the cap (rTorrent) pays one apply per
     ///   rebuild instead;
-    /// - and, at the call site, only for torrents sharerr created: an adopted
-    ///   torrent carries the operator's own limits.
+    /// - and only for torrents sharerr created: an adopted torrent carries the
+    ///   operator's own limits.
     ///
     /// A field with no configured value is never touched — removing a goal
     /// from `[seeding]` stops sharerr restating it, but clearing it off the
     /// torrents is done in the client, so a limit the operator tuned by hand
     /// on one of sharerr's torrents is not undone behind their back.
     ///
-    /// A failed apply is not remembered, so the next pass retries.
+    /// A failed batch is not remembered, so the next pass retries it.
     async fn reconcile_limits(
         &self,
-        hash: &str,
-        reported: &sharerr_client::TorrentSummary,
-    ) -> Result<bool> {
-        if self.limits_memo()?.applied.contains(hash) {
-            return Ok(false);
-        }
+        discovered: &[Discovered],
+        known: &HashMap<(MediaSource, i64), SharedItem>,
+        live: &HashMap<String, &sharerr_client::TorrentSummary>,
+    ) -> Result<HashSet<String>> {
         let goal = sharerr_client::SeedingLimits {
             upload_limit_kib: self.upload_cap_now(),
             ratio_limit: self.seeder.seeding.ratio_limit,
         };
-        let applied = if goal.matches(reported) {
-            false
-        } else {
-            self.seeder
-                .client
-                .set_limits(hash, &goal)
-                .await
-                .with_context(|| format!("applying seeding limits to {hash}"))?;
-            true
+        let due: Vec<&str> = {
+            let mut memo = self.limits_memo()?;
+            let mut due = Vec::new();
+            for item in discovered {
+                let Some(known) = known.get(&item.key()) else {
+                    continue;
+                };
+                let Some(hash) = known.info_hash.as_deref() else {
+                    continue;
+                };
+                let Some(reported) = live.get(hash) else {
+                    continue;
+                };
+                if !known.created_by_sharerr
+                    || known.state != ShareState::Seeding
+                    || memo.applied.contains(hash)
+                {
+                    continue;
+                }
+                if goal.matches(reported) {
+                    memo.applied.insert(hash.to_owned());
+                } else {
+                    due.push(hash);
+                }
+            }
+            due
         };
-        self.limits_memo()?.applied.insert(hash.to_owned());
+        if due.is_empty() {
+            return Ok(HashSet::new());
+        }
+        self.seeder
+            .client
+            .set_limits_many(&due, &goal)
+            .await
+            .with_context(|| format!("applying seeding limits to {} torrent(s)", due.len()))?;
+        let applied: HashSet<String> = due.into_iter().map(str::to_owned).collect();
+        self.limits_memo()?.applied.extend(applied.iter().cloned());
         Ok(applied)
     }
 
@@ -551,8 +578,7 @@ impl Syncer {
         }
 
         // Refuse early rather than building torrents that announce into the void.
-        self.tracker.ensure_ready().await?;
-        let announce = self.tracker.announce_set().await?;
+        let announce = self.tracker.announce_set()?;
 
         // Three independent reads, overlapped: the *arr walk is the long pole,
         // and the torrent list plus the store snapshot ride under it instead of
@@ -630,12 +656,27 @@ impl Syncer {
             })
             .collect();
 
+        let limits_applied = if dry_run {
+            HashSet::new()
+        } else {
+            self.reconcile_limits(discovered, &known, &live)
+                .await
+                .unwrap_or_else(|err| {
+                    tracing::warn!(
+                        error = format!("{err:#}"),
+                        "could not apply the configured seeding limits"
+                    );
+                    HashSet::new()
+                })
+        };
+
         let pass = PassContext {
             announce: &announce,
             token_fp: token_fingerprint(&announce),
             live: &live,
             torrents: &torrents,
             origins: &origins,
+            limits_applied: &limits_applied,
             dry_run,
         };
         for item in discovered {
@@ -826,6 +867,7 @@ impl Syncer {
             torrents,
             origins,
             dry_run,
+            ..
         } = pass;
         let dry_run = *dry_run;
         // Already seeding, and qBittorrent agrees. This is the branch that makes a
@@ -1061,21 +1103,10 @@ impl Syncer {
         };
         let ratio = reported.ratio;
         let mut ratio_limit = reported.ratio_limit;
-        // Retroactive seeding limits, for sharerr's own torrents only: an adopted
-        // one carries the operator's limits, which are theirs the same way its
-        // trackers are.
-        if known.created_by_sharerr {
-            match self.reconcile_limits(hash, reported).await {
-                // What the store records as the limit should be the one now in
-                // force, not the pre-apply reading.
-                Ok(true) => ratio_limit = self.seeder.seeding.ratio_limit.or(ratio_limit),
-                Ok(false) => {}
-                Err(err) => tracing::warn!(
-                    item = %item.spec,
-                    error = format!("{err:#}"),
-                    "could not apply the configured seeding limits"
-                ),
-            }
+        // What the store records as the limit should be the one now in force,
+        // not the reading from before this pass applied it.
+        if pass.limits_applied.contains(hash) {
+            ratio_limit = self.seeder.seeding.ratio_limit.or(ratio_limit);
         }
         match self.seeder.refresh_announce(hash, announce, upstream).await {
             // Either branch means the live torrent now genuinely matches
@@ -1354,14 +1385,7 @@ fn build_client(config: &Config, vault: &Vault) -> Result<Arc<dyn TorrentClient>
 
     let credential = crate::checks::resolve_torrent_credential(&client, &secret)
         .map_err(|reason| anyhow::anyhow!(reason))?
-        .with_context(
-            || match (client.primary_credential, client.fallback_credential) {
-                (Some(api), Some(password)) => format!("no {api} or {password} in the vault"),
-                (Some(api), None) => format!("no {api} in the vault"),
-                (None, Some(password)) => format!("no {password} in the vault"),
-                (None, None) => "no credential configured for this torrent client".to_owned(),
-            },
-        )?;
+        .with_context(|| format!("no {} in the vault", client.credential.vault_key()))?;
 
     crate::checks::build_torrent_client(
         config.torrent_backend,

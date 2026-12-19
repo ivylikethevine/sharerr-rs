@@ -359,11 +359,25 @@ struct GluetunQuery {
     target: Option<String>,
 }
 
-/// The refusal for a caller not on a private address, which every local hook
-/// shares.
-fn refuse_public(remote: SocketAddr) -> Option<(StatusCode, &'static str)> {
-    (!sharerr_core::endpoint::is_private_ip(remote.ip()))
-        .then_some((StatusCode::FORBIDDEN, "refused"))
+/// A caller on a private address, which every local hook requires. An
+/// extractor, so a hook cannot compile without the check; a request with no
+/// source address is refused like a public one.
+struct PrivateCaller;
+
+impl<S: Send + Sync> axum::extract::FromRequestParts<S> for PrivateCaller {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|remote| sharerr_core::endpoint::is_private_ip(remote.0.ip()))
+            .then_some(Self)
+            .ok_or((StatusCode::FORBIDDEN, "refused"))
+    }
 }
 
 /// `GET|POST /gluetun/refresh[?target=client]` — the push half of endpoint
@@ -395,12 +409,9 @@ fn refuse_public(remote: SocketAddr) -> Option<(StatusCode, &'static str)> {
 )]
 async fn gluetun_refresh(
     State(state): State<Arc<ServeState>>,
-    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    _caller: PrivateCaller,
     Query(query): Query<GluetunQuery>,
 ) -> (StatusCode, &'static str) {
-    if let Some(refusal) = refuse_public(remote) {
-        return refusal;
-    }
     state.nudge_endpoint(GluetunTarget::from_query(query.target.as_deref()));
     (StatusCode::OK, "refreshing")
 }
@@ -436,12 +447,9 @@ async fn gluetun_refresh(
 )]
 async fn gluetun_down(
     State(state): State<Arc<ServeState>>,
-    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    _caller: PrivateCaller,
     Query(query): Query<GluetunQuery>,
 ) -> (StatusCode, &'static str) {
-    if let Some(refusal) = refuse_public(remote) {
-        return refusal;
-    }
     let target = GluetunTarget::from_query(query.target.as_deref());
     state.endpoint_for(target).forget_dynamic();
     state.nudge_endpoint(target);
@@ -481,12 +489,9 @@ struct ArrEvent {
 )]
 async fn arr_webhook(
     State(state): State<Arc<ServeState>>,
-    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    _caller: PrivateCaller,
     body: axum::body::Bytes,
 ) -> (StatusCode, &'static str) {
-    if let Some(refusal) = refuse_public(remote) {
-        return refusal;
-    }
     let event = serde_json::from_slice::<ArrEvent>(&body).unwrap_or_default();
     if event.event_type == "Test" {
         return (StatusCode::OK, "test received");

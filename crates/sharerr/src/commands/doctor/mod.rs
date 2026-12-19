@@ -147,7 +147,7 @@ pub async fn run(
     config_error: Option<&str>,
     args: &crate::cli::DoctorArgs,
 ) -> Result<()> {
-    let report = checks(config, config_error, args).await;
+    let report = checks(config, config_error, args, None).await;
     if report.json {
         println!("{}", serde_json::to_string_pretty(&report.json())?);
     } else {
@@ -157,20 +157,30 @@ pub async fn run(
 }
 
 /// The same checks as `doctor --json`, read-only (no `--fix`, no path
-/// suggestions), for the management API's `GET /api/v1/doctor`.
-pub(crate) async fn json_report(config: &Config, config_error: Option<&str>) -> serde_json::Value {
+/// suggestions), for the management API's `GET /api/v1/doctor`, on `served`:
+/// the store `serve` already holds, or why it would not open.
+pub(crate) async fn json_report(
+    config: &Config,
+    config_error: Option<&str>,
+    served: Result<Store, String>,
+) -> serde_json::Value {
     let args = crate::cli::DoctorArgs {
         json: true,
         ..Default::default()
     };
-    checks(config, config_error, &args).await.json()
+    checks(config, config_error, &args, Some(served))
+        .await
+        .json()
 }
 
-/// Every check, in order. `args.json` holds the lines back instead of printing them.
+/// Every check, in order. `args.json` holds the lines back instead of printing
+/// them. `served` is a running instance's store; `None` opens one, as the CLI
+/// does.
 async fn checks(
     config: &Config,
     config_error: Option<&str>,
     args: &crate::cli::DoctorArgs,
+    served: Option<Result<Store, String>>,
 ) -> Report {
     let fix = args.fix;
     let mut report = Report {
@@ -192,7 +202,7 @@ async fn checks(
     let (vault, torrent_credential) = check_vault(config, &mut report);
 
     report.section("database");
-    check_database(config, &mut report).await;
+    check_database(config, served, &mut report).await;
 
     let mut discovered = Vec::new();
     let sources = config.configured_sources();
@@ -344,32 +354,11 @@ fn check_torrent_credential(
 
     match checks::resolve_torrent_credential(client, &stored) {
         Ok(Some(credential)) => {
-            match (
-                &credential,
-                client.primary_credential,
-                client.fallback_credential,
-            ) {
-                (checks::TorrentCredential::ApiKey(_), Some(key), Some(fallback)) => report.ok(
-                    format!("{key} is set — it takes precedence over {fallback}"),
-                ),
-                (checks::TorrentCredential::ApiKey(_), Some(key), None) => {
-                    report.ok(format!("{key} is set"));
-                }
-                (checks::TorrentCredential::Password(_), _, Some(fallback)) => {
-                    report.ok(format!("{fallback} is set"));
-                }
-                // A credential only ever resolves from a configured key.
-                _ => {}
-            }
+            report.ok(format!("{} is set", client.credential.vault_key()));
             Some(credential)
         }
-        // Neither is stored. The password is the one to name when the backend
-        // has that concept; qBittorrent authenticates by API key alone, so a
-        // missing key there is the whole story.
         Ok(None) => {
-            if let Some(key) = client.credential_name() {
-                fail_missing(report, key);
-            }
+            fail_missing(report, client.credential.vault_key());
             None
         }
         Err(reason) => {
@@ -437,11 +426,24 @@ fn credential(vault: Option<&Vault>, key: &str, report: &mut Report) -> Option<S
 
 // ------------------------------------------------------------------ database
 
-async fn check_database(config: &Config, report: &mut Report) {
+/// The database, opened here or, for a running instance, the one it serves
+/// from: a second pool there would re-run the migrations on every call.
+async fn check_database(
+    config: &Config,
+    served: Option<Result<Store, String>>,
+    report: &mut Report,
+) {
     let path = config.database_path();
-    match Store::open(&path, (&config.retention).into()).await {
-        Ok(store) => {
-            report.ok(format!("opened {} and applied migrations", path.display()));
+    let opened = match served {
+        Some(served) => served.map(|store| (store, "is open")),
+        None => Store::open(&path, (&config.retention).into())
+            .await
+            .map(|store| (store, "opened, migrations applied"))
+            .map_err(|err| error_chain(&err)),
+    };
+    match opened {
+        Ok((store, how)) => {
+            report.ok(format!("{} {how}", path.display()));
             match store.counts_by_state().await {
                 Ok(counts) => {
                     let total: i64 = counts.iter().map(|(_, count)| count).sum();
@@ -450,7 +452,7 @@ async fn check_database(config: &Config, report: &mut Report) {
                 Err(err) => report.fail(format!("reading shared_items: {err}")),
             }
         }
-        Err(err) => report.fail(format!("{}: {}", path.display(), error_chain(&err))),
+        Err(reason) => report.fail(format!("{}: {reason}", path.display())),
     }
 }
 
@@ -653,17 +655,14 @@ async fn check_client(
     let (url, label) = (settings.url, settings.category);
 
     let Some(credential) = credential else {
-        let key = settings.credential_name().unwrap_or("the credential");
+        let key = settings.credential.vault_key();
         report.fail(format!(
             "skipped: {key} is unavailable — see the vault section above"
         ));
         return;
     };
 
-    let checked_key = match &credential {
-        checks::TorrentCredential::ApiKey(_) => settings.primary_credential,
-        checks::TorrentCredential::Password(_) => settings.fallback_credential,
-    };
+    let checked_key = settings.credential.vault_key();
     let noun = credential.noun();
 
     // Shared with the web UI's "Test connection" button — see `crate::checks`. The
@@ -694,10 +693,7 @@ async fn check_client(
             client
         }
         ClientOutcome::AuthRejected => {
-            report.fail(format!(
-                "{url} rejected the {noun} — check {}",
-                checked_key.unwrap_or("the stored credential")
-            ));
+            report.fail(format!("{url} rejected the {noun} — check {checked_key}"));
             return;
         }
         ClientOutcome::Unreachable(reason) => {

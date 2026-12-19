@@ -382,8 +382,7 @@ async fn poll_once(
 ) -> Duration {
     let status = state.gluetun_status(target);
     let endpoint = state.endpoint_for(target);
-    let config = state.config().await;
-    let gluetun_cfg = target.config(&config);
+    let gluetun_cfg = state.with_config(|c| target.config(c).clone()).await;
     let interval = Duration::from_secs(gluetun_cfg.effective_poll_secs());
 
     // An inactive poller is deliberately silent: being turned off, or having

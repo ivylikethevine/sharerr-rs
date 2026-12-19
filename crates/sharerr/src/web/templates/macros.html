@@ -149,11 +149,11 @@
 {% endmacro %}
 
 {#- `full` adds the explanations the settings page has room for. -#}
-{% macro qbit_form(locks, master_key_present, url, api_key_set, category, tag, skip_checking, next, full) %}
+{% macro qbit_form(locks, master_key_present, qbit, next, full) %}
 <form method="post" action="/settings/qbittorrent{{ next }}" class="panel">
-  {% call text_field(locks, "qbittorrent.url", "qbit_url", "url", "URL", url, "", "", true) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.url", "qbit_url", "url", "URL", qbit.url, "", "", true) %}{% endcall %}
 
-  {% call secret_field(master_key_present, "qbit_api_key", "API key", "api_key", api_key_set, "clear_api_key", "Remove the stored API key") %}{% endcall %}
+  {% call secret_field(master_key_present, "qbit_api_key", "API key", "api_key", qbit.api_key_set, "clear_api_key", "Remove the stored API key") %}{% endcall %}
   <p class="hint">
     Generate one under Options &rarr; Web UI &rarr; API key (qBittorrent 5.2 or
     newer).{% if full %} This is the only credential sharerr uses to sign in — it does not
@@ -161,11 +161,11 @@
     invalidates the old one immediately.{% endif %}
   </p>
 
-  {% call text_field(locks, "qbittorrent.category", "qbit_category", "category", "Category for sharerr's torrents", category, "", "", false) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.category", "qbit_category", "category", "Category for sharerr's torrents", qbit.category, "", "", false) %}{% endcall %}
 
-  {% call text_field(locks, "qbittorrent.tag", "qbit_tag", "tag", "Tag for sharerr's torrents", tag, "", "", false) %}{% endcall %}
+  {% call text_field(locks, "qbittorrent.tag", "qbit_tag", "tag", "Tag for sharerr's torrents", qbit.tag, "", "", false) %}{% endcall %}
 
-  {% call check_field(locks, "qbittorrent.skip_checking", "skip_checking", skip_checking, "Skip the hash check when adding a torrent") %}{% endcall %}
+  {% call check_field(locks, "qbittorrent.skip_checking", "skip_checking", qbit.skip_checking, "Skip the hash check when adding a torrent") %}{% endcall %}
   <p class="hint">
     {% if full %}On by default — faster on a large library. Turn it off while you're still
     confirming your path mappings{% else %}On by default. Turn it off while you're still confirming your path mappings

@@ -84,10 +84,7 @@ crate::secret_keys! {
 /// asks the same question, and a sixth app should mean editing one place.
 /// `None` for the directory source, which has no credential at all.
 pub fn credential_for(source: crate::MediaSource) -> Option<&'static str> {
-    super::ARR_WIRING
-        .iter()
-        .find(|(s, ..)| *s == source)
-        .map(|(_, _, key)| *key)
+    super::arr_wiring(source).map(|wiring| wiring.key)
 }
 
 /// The vault key holding the API key a friend issued *us*, for pulling

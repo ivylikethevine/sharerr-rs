@@ -16,7 +16,6 @@
 
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use sharerr_core::endpoint::{AdvertisedEndpoint, join_path};
 use url::Url;
 
@@ -66,19 +65,14 @@ impl AnnounceSet {
     }
 }
 
-#[async_trait]
 /// Decides the announce URLs a newly built torrent carries.
 ///
 /// Still a trait even with one production implementation: the sync loop's tests
 /// substitute a fixed-URL provider.
 pub trait TrackerProvider: Send + Sync + std::fmt::Debug {
-    /// Make the tracker serve, if it does not already.
-    ///
-    /// Must be idempotent: it runs at the start of every sync.
-    async fn ensure_ready(&self) -> Result<()>;
-
-    /// The announce URLs to embed in new torrents.
-    async fn announce_set(&self) -> Result<AnnounceSet>;
+    /// The announce URLs to embed in new torrents. Asked at the start of
+    /// every sync, so an error refuses the pass before any torrent is built.
+    fn announce_set(&self) -> Result<AnnounceSet>;
 }
 
 /// sharerr's own tracker.
@@ -107,25 +101,12 @@ impl BuiltinTracker {
     }
 }
 
-#[async_trait]
 impl TrackerProvider for BuiltinTracker {
-    async fn ensure_ready(&self) -> Result<()> {
-        // Refuse before any torrent is built: with no endpoint at all — nothing
-        // configured, nothing observed from gluetun yet — every torrent would
-        // announce to nowhere. `serve`'s recovery loop retries, so an endpoint
-        // that arrives seconds later is picked up without a restart.
-        let Some(base) = self.endpoint.current() else {
-            return Err(TorrentError::NoAdvertisedHost);
-        };
-        tracing::debug!(
-            base = %base,
-            token = self.token.is_some(),
-            "builtin tracker ready"
-        );
-        Ok(())
-    }
-
-    async fn announce_set(&self) -> Result<AnnounceSet> {
+    /// `NoAdvertisedHost` with no endpoint at all — nothing configured, nothing
+    /// observed from gluetun yet — where every torrent would announce to
+    /// nowhere. `serve`'s recovery loop retries, so an endpoint that arrives
+    /// seconds later is picked up without a restart.
+    fn announce_set(&self) -> Result<AnnounceSet> {
         announce_set_for(&self.endpoint, self.token.as_deref())
     }
 }
@@ -208,20 +189,13 @@ mod tests {
         Arc::new(AdvertisedEndpoint::new(Some(url(raw))))
     }
 
-    #[tokio::test]
-    async fn the_builtin_tracker_is_ready_without_any_setup() {
-        // There is no preferences write and no port to discover — the endpoint
-        // ships with the server.
-        let tracker = BuiltinTracker::new(endpoint("http://sharerr.example:8477"), None);
-        assert!(tracker.ensure_ready().await.is_ok());
-    }
-
     /// Existing configuration must keep producing the same URLs, so the scheme
-    /// is frozen.
-    #[tokio::test]
-    async fn the_builtin_tracker_still_produces_its_announce_url() {
+    /// is frozen. There is no preferences write and no port to discover — the
+    /// endpoint ships with the server.
+    #[test]
+    fn the_builtin_tracker_still_produces_its_announce_url() {
         let tracker = BuiltinTracker::new(endpoint("http://sharerr.example:8477"), None);
-        let set = tracker.announce_set().await.unwrap();
+        let set = tracker.announce_set().unwrap();
         assert_eq!(
             set.primary().as_str(),
             "http://sharerr.example:8477/announce"
@@ -232,31 +206,31 @@ mod tests {
         let with_token =
             BuiltinTracker::new(endpoint("http://sharerr.example:8477"), Some("s3cret"));
         assert_eq!(
-            with_token.announce_set().await.unwrap().primary().as_str(),
+            with_token.announce_set().unwrap().primary().as_str(),
             "http://sharerr.example:8477/announce/s3cret"
         );
     }
 
     /// The reverse-proxy shape the resolver exists for: the prefix must survive
     /// into the announce URL, or every announce lands on the proxy's 404.
-    #[tokio::test]
-    async fn a_path_prefixed_base_keeps_its_prefix_in_the_announce_url() {
+    #[test]
+    fn a_path_prefixed_base_keeps_its_prefix_in_the_announce_url() {
         let tracker = BuiltinTracker::new(endpoint("https://proxy.example/sharerr"), None);
         assert_eq!(
-            tracker.announce_set().await.unwrap().primary().as_str(),
+            tracker.announce_set().unwrap().primary().as_str(),
             "https://proxy.example/sharerr/announce"
         );
     }
 
     /// The gluetun story, from the provider's side: an observed endpoint becomes
     /// the primary, and the history becomes fallback tiers.
-    #[tokio::test]
-    async fn observed_endpoints_become_the_primary_and_the_tiers() {
+    #[test]
+    fn observed_endpoints_become_the_primary_and_the_tiers() {
         let live = endpoint("http://static.example:8477");
         live.observe(url("http://203.0.113.9:41234"));
 
         let tracker = BuiltinTracker::new(Arc::clone(&live), None);
-        let set = tracker.announce_set().await.unwrap();
+        let set = tracker.announce_set().unwrap();
 
         assert_eq!(set.primary().as_str(), "http://203.0.113.9:41234/announce");
         assert_eq!(
@@ -275,15 +249,11 @@ mod tests {
 
     /// No endpoint at all — nothing configured, nothing observed — must refuse
     /// before any torrent gets built.
-    #[tokio::test]
-    async fn an_empty_endpoint_is_refused() {
+    #[test]
+    fn an_empty_endpoint_is_refused() {
         let tracker = BuiltinTracker::new(Arc::new(AdvertisedEndpoint::new(None)), None);
         assert!(matches!(
-            tracker.ensure_ready().await.unwrap_err(),
-            TorrentError::NoAdvertisedHost
-        ));
-        assert!(matches!(
-            tracker.announce_set().await.unwrap_err(),
+            tracker.announce_set().unwrap_err(),
             TorrentError::NoAdvertisedHost
         ));
     }

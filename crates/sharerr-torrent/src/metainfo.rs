@@ -109,9 +109,7 @@ impl Torrent {
     /// SHA-1 here is the protocol's identifier, not a security decision.
     #[must_use]
     pub fn info_hash(&self) -> String {
-        let mut out = Vec::new();
-        write_dict(&self.info, &mut out);
-        hex::encode(Sha1::digest(out))
+        hex::encode(Sha1::digest(self.info_bytes()))
     }
 
     /// The v2 identity of a BEP 52 (v2 or hybrid) torrent, as a tracker sees
@@ -119,12 +117,30 @@ impl Torrent {
     /// `None` for a plain v1 torrent.
     #[must_use]
     pub fn info_hash_v2(&self) -> Option<String> {
-        if self.info_field("meta version").and_then(Value::as_int) != Some(2) {
-            return None;
-        }
+        self.is_v2()
+            .then(|| hex::encode(&Sha256::digest(self.info_bytes())[..20]))
+    }
+
+    /// [`Self::info_hash`] and [`Self::info_hash_v2`] from one serialisation
+    /// of the info dictionary.
+    #[must_use]
+    pub fn info_hashes(&self) -> (String, Option<String>) {
+        let info = self.info_bytes();
+        let v2 = self
+            .is_v2()
+            .then(|| hex::encode(&Sha256::digest(&info)[..20]));
+        (hex::encode(Sha1::digest(&info)), v2)
+    }
+
+    fn is_v2(&self) -> bool {
+        self.info_field("meta version").and_then(Value::as_int) == Some(2)
+    }
+
+    /// The canonical info dictionary, as both hashes digest it.
+    fn info_bytes(&self) -> Vec<u8> {
         let mut out = Vec::new();
         write_dict(&self.info, &mut out);
-        Some(hex::encode(&Sha256::digest(out)[..20]))
+        out
     }
 
     fn info_field(&self, key: &str) -> Option<&Value> {

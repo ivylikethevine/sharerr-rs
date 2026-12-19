@@ -55,8 +55,7 @@ impl Default for NotificationsConfig {
 /// One thing `notify::send` can be called about. Whether it actually sends
 /// depends on [`NotificationsConfig::triggers`] — a webhook being configured
 /// is necessary but not sufficient.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotificationTrigger {
     /// A sync pass failed outright — see `commands::serve::background`.
     SyncFailed,
@@ -175,8 +174,7 @@ impl NotificationTrigger {
 /// The payload shape a notification is sent in — one per service this project
 /// names explicitly, because each expects a different JSON body at the same
 /// "POST a webhook URL" mechanism.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
-#[serde(rename_all = "kebab-case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum NotifyKind {
     /// `{"event": ..., "message": ...}` — for anything that takes a plain
     /// JSON webhook, including a custom receiver.

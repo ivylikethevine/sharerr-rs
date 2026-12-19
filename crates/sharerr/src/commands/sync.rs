@@ -6,6 +6,7 @@ use anyhow::Result;
 use sharerr_core::Config;
 use sharerr_core::endpoint::AdvertisedEndpoint;
 
+use crate::gluetun::GluetunTarget;
 use crate::sync::Syncer;
 
 pub async fn run(config: &Config, dry_run: bool) -> Result<()> {
@@ -14,12 +15,8 @@ pub async fn run(config: &Config, dry_run: bool) -> Result<()> {
     // One-shot resolve from the same source of truth `serve`'s poller uses, so a
     // manual sync inside a gluetun namespace builds torrents that announce to
     // the live forwarded port rather than yesterday's.
-    if let Some(control) = config
-        .gluetun
-        .control_url
-        .as_ref()
-        .filter(|_| config.gluetun.is_active())
-    {
+    let gluetun = GluetunTarget::Tracker.config(config);
+    if let Some(control) = gluetun.control_url.as_ref().filter(|_| gluetun.is_active()) {
         let api_key = gluetun_api_key(config).await;
         match crate::gluetun::GluetunClient::new(control, api_key) {
             // No prior observation exists in a one-shot run, so there is no
@@ -73,7 +70,7 @@ async fn gluetun_api_key(config: &Config) -> Option<secrecy::SecretString> {
     crate::secrets::open_vault_async(config)
         .await
         .ok()?
-        .get(sharerr_core::config::secret_keys::GLUETUN_API_KEY)
+        .get(GluetunTarget::Tracker.credential_key())
         .ok()
         .flatten()
 }

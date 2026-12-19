@@ -16,7 +16,7 @@ use url::Url;
 
 use crate::error::{ArrError, Result};
 use crate::models::{SystemStatus, Tag};
-use crate::{Discovered, lidarr, radarr, readarr, sonarr};
+use crate::{Discovered, Walked, lidarr, radarr, readarr, sonarr};
 
 /// The API prefix is per-source: Sonarr, Radarr and Whisparr are on `v3`, Lidarr
 /// and Readarr on `v1`. Getting it wrong presents as a 404 that looks like a wrong
@@ -243,16 +243,16 @@ impl ArrClient {
 
         let mut items = Vec::new();
         let mut audience = HashMap::new();
-        for (item, entity_tags) in self.walk(&tag_ids).await? {
+        for (entity_tags, files) in self.walk(&tag_ids).await? {
             if !entity_tags.contains(&plain) {
-                let names = friends
+                let names: Vec<String> = friends
                     .iter()
                     .filter(|(id, _)| entity_tags.contains(id))
                     .map(|(_, name)| name.clone())
                     .collect();
-                audience.insert(item.file_id, names);
+                audience.extend(files.iter().map(|item| (item.file_id, names.clone())));
             }
-            items.push(item);
+            items.extend(files);
         }
         Ok(TaggedFiles { items, audience })
     }
@@ -280,12 +280,12 @@ impl ArrClient {
     /// cost every probe a duplicate `/tag` round trip.
     pub async fn discover_with_tag_id(&self, tag_id: i64) -> Result<Vec<Discovered>> {
         let walked = self.walk(&[tag_id]).await?;
-        Ok(walked.into_iter().map(|(item, _)| item).collect())
+        Ok(walked.into_iter().flat_map(|(_, files)| files).collect())
     }
 
-    /// Every file of an entity carrying any of `tag_ids`, with the tags that
-    /// entity carries.
-    async fn walk(&self, tag_ids: &[i64]) -> Result<Vec<(Discovered, Vec<i64>)>> {
+    /// Every file of an entity carrying any of `tag_ids`, grouped under the
+    /// tags that entity carries.
+    async fn walk(&self, tag_ids: &[i64]) -> Result<Walked> {
         match self.kind {
             MediaSource::Sonarr => sonarr::discover(self, tag_ids).await,
             // Whisparr v2 is Sonarr's codebase and v3 is Radarr's, both on the

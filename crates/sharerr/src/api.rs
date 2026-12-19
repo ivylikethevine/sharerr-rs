@@ -38,25 +38,18 @@ pub(crate) fn routes() -> OpenApiRouter<Arc<ServeState>> {
 }
 
 /// Authentication as an extractor, so a handler cannot compile without it.
-pub(crate) struct ApiAuth;
+pub(crate) type ApiAuth = crate::metrics::BearerAuth<Api>;
 
-impl axum::extract::FromRequestParts<Arc<ServeState>> for ApiAuth {
-    type Rejection = Response;
+/// The management API, as a [`crate::metrics::BearerSurface`].
+pub(crate) enum Api {}
 
-    async fn from_request_parts(
-        parts: &mut axum::http::request::Parts,
-        state: &Arc<ServeState>,
-    ) -> Result<Self, Self::Rejection> {
-        let enabled = state.with_config(|config| config.api.enabled).await;
-        if !enabled {
-            return Err(crate::metrics::refused());
-        }
-        let token = state.try_api_token().await;
-        if crate::metrics::bearer_admitted(&parts.headers, token, "the management API") {
-            Ok(Self)
-        } else {
-            Err(crate::metrics::refused())
-        }
+impl crate::metrics::BearerSurface for Api {
+    const NAME: &'static str = "the management API";
+    fn enabled(config: &sharerr_core::Config) -> bool {
+        config.api.enabled
+    }
+    async fn token(state: &ServeState) -> Result<Option<String>, String> {
+        state.try_api_token().await
     }
 }
 
@@ -67,10 +60,6 @@ impl IntoResponse for Unavailable {
     fn into_response(self) -> Response {
         (StatusCode::SERVICE_UNAVAILABLE, self.0).into_response()
     }
-}
-
-fn unavailable(reason: &str) -> Unavailable {
-    Unavailable(reason.to_owned())
 }
 
 /// One shared or once-shared file.
@@ -117,15 +106,15 @@ async fn items(
     State(state): State<Arc<ServeState>>,
     _auth: ApiAuth,
 ) -> Result<axum::Json<Vec<ApiItem>>, Unavailable> {
-    let store = state.store().await.map_err(|reason| unavailable(&reason))?;
+    let store = state.store().await.map_err(Unavailable)?;
     let ends = store
         .share_ends()
         .await
-        .map_err(|err| unavailable(&format!("reading share-until dates: {err}")))?;
+        .map_err(|err| Unavailable(format!("reading share-until dates: {err}")))?;
     let items = store
         .all_items()
         .await
-        .map_err(|err| unavailable(&format!("reading items: {err}")))?;
+        .map_err(|err| Unavailable(format!("reading items: {err}")))?;
     Ok(axum::Json(
         items
             .into_iter()
@@ -181,11 +170,11 @@ async fn friends(
     State(state): State<Arc<ServeState>>,
     _auth: ApiAuth,
 ) -> Result<axum::Json<Vec<ApiFriend>>, Unavailable> {
-    let store = state.store().await.map_err(|reason| unavailable(&reason))?;
+    let store = state.store().await.map_err(Unavailable)?;
     let peers = store
         .list_peers()
         .await
-        .map_err(|err| unavailable(&format!("reading friends: {err}")))?;
+        .map_err(|err| Unavailable(format!("reading friends: {err}")))?;
     Ok(axum::Json(
         peers
             .into_iter()
@@ -247,11 +236,11 @@ async fn sync(
     _auth: ApiAuth,
 ) -> Result<axum::Json<ApiSync>, Unavailable> {
     let config = state.with_config(|c| c.sync.clone()).await;
-    let store = state.store().await.map_err(|reason| unavailable(&reason))?;
+    let store = state.store().await.map_err(Unavailable)?;
     let runs = store
         .recent_runs(RECENT_RUNS)
         .await
-        .map_err(|err| unavailable(&format!("reading sync runs: {err}")))?;
+        .map_err(|err| Unavailable(format!("reading sync runs: {err}")))?;
     Ok(axum::Json(ApiSync {
         enabled: config.enabled,
         interval_secs: config.effective_interval_secs(),
@@ -291,6 +280,7 @@ async fn sync(
 async fn doctor(State(state): State<Arc<ServeState>>, _auth: ApiAuth) -> Response {
     let config = state.config().await;
     let config_error = state.config_error().await;
+    let served = state.store().await;
     // Off the runtime: the report opens the vault (Argon2) and walks libraries
     // inline, as suits the CLI, and that must not stall `/health` here.
     let handle = tokio::runtime::Handle::current();
@@ -298,6 +288,7 @@ async fn doctor(State(state): State<Arc<ServeState>>, _auth: ApiAuth) -> Respons
         handle.block_on(crate::commands::doctor::json_report(
             &config,
             config_error.as_deref(),
+            served,
         ))
     })
     .await;

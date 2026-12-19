@@ -15,12 +15,12 @@
 //! Lidarr is also on API `v1` rather than `v3`.
 
 use serde::Deserialize;
-use sharerr_core::{ExternalIds, MediaSource, MediaSpec};
+use sharerr_core::{ExternalIds, MediaSpec};
 
 use crate::client::ArrClient;
 use crate::error::Result;
 use crate::models::{MediaInfo, non_empty};
-use crate::{Discovered, Tagged, fetch_tagged, join_by_parent};
+use crate::{Discovered, Tagged, Walked, fetch_tagged, join_by_parent};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -92,10 +92,7 @@ async fn fetch_artist(client: &ArrClient, artist: &Artist) -> Result<ArtistPaylo
     )
 }
 
-pub(crate) async fn discover(
-    client: &ArrClient,
-    tag_ids: &[i64],
-) -> Result<Vec<(Discovered, Vec<i64>)>> {
+pub(crate) async fn discover(client: &ArrClient, tag_ids: &[i64]) -> Result<Walked> {
     let artists: Vec<Artist> = client.get("artist", &()).await?;
     // Concurrent across artists as well as within one — see `fetch_tagged`.
     let fetched = fetch_tagged(client, &artists, tag_ids, "lidarr artists", fetch_artist).await?;
@@ -118,11 +115,12 @@ pub(crate) async fn discover(
             "album",
         );
 
+        let mut items = Vec::with_capacity(joined.len());
         for (album, file) in joined {
             let track = track_number(numbers_by_file.get(&file.id).map(Vec::as_slice));
 
             let item = Discovered {
-                source: MediaSource::Lidarr,
+                source: client.kind(),
                 source_id: artist.id,
                 file_id: file.id,
                 spec: MediaSpec::Track {
@@ -147,8 +145,9 @@ pub(crate) async fn discover(
                 media: file.media_info.and_then(MediaInfo::into_meta),
                 scene: None,
             };
-            discovered.push((item, artist.tags.clone()));
+            items.push(item);
         }
+        discovered.push((artist.tags.clone(), items));
     }
 
     Ok(discovered)

@@ -4,8 +4,9 @@
 //! as a `pub const`, once again in an `ALL` slice a caller must remember to
 //! update ([`config_paths!`], [`secret_keys!`]).
 
-/// Generate `ALL`, `as_str`, and `parse` for a fieldless enum whose wire or
-/// storage representation is exactly what `as_str` returns.
+/// Generate `ALL`, `as_str`, `parse`, and serde's `Serialize` and
+/// `Deserialize` for a fieldless enum whose wire or storage representation is
+/// exactly what `as_str` returns.
 ///
 /// Nine enums across `sharerr-core` and `sharerr-store` hand-wrote this
 /// trio identically apart from names, each carrying its own copy of
@@ -43,6 +44,37 @@ macro_rules! str_enum {
                 match self {
                     $(Self::$variant => $str,)+
                 }
+            }
+        }
+
+        // Serde reads and writes the same spellings, so config, JSON and the
+        // store cannot disagree with `as_str`. Strict on input whatever
+        // `parse` does: an unknown value is an error naming the known ones.
+        impl $crate::__serde::Serialize for $ty {
+            fn serialize<S: $crate::__serde::Serializer>(
+                &self,
+                serializer: S,
+            ) -> ::std::result::Result<S::Ok, S::Error> {
+                serializer.serialize_str(self.as_str())
+            }
+        }
+
+        impl<'de> $crate::__serde::Deserialize<'de> for $ty {
+            fn deserialize<D: $crate::__serde::Deserializer<'de>>(
+                deserializer: D,
+            ) -> ::std::result::Result<Self, D::Error> {
+                let value: ::std::borrow::Cow<'de, str> =
+                    $crate::__serde::Deserialize::deserialize(deserializer)?;
+                Self::ALL
+                    .iter()
+                    .copied()
+                    .find(|v| v.as_str() == value)
+                    .ok_or_else(|| {
+                        <D::Error as $crate::__serde::de::Error>::unknown_variant(
+                            &value,
+                            &[$($str),+],
+                        )
+                    })
             }
         }
     };
@@ -98,9 +130,8 @@ macro_rules! config_paths {
             pub const $name: &str = $value;
         )+
 
-        /// Every path the web UI writes back to `sharerr.toml`, generated
-        /// from the constants above — see the module doc for why a
-        /// hand-maintained second copy of this list was the trap.
+        /// Every constant above, generated from the same list — see the
+        /// module doc for why a hand-maintained second copy was the trap.
         pub const ALL: &[&str] = &[$($name),+];
     };
 }
@@ -126,19 +157,14 @@ macro_rules! secret_keys {
             $($(#[$gdoc:meta])* $gname:ident = $gvalue:literal;)*
         }
     ) => {
-        $(
-            $(#[$edoc])*
-            pub const $ename: &str = $evalue;
-        )+
+        // `ALL` is the editable keys: what `vault set` warns outside of, and
+        // what the web UI offers as editable fields.
+        $crate::config_paths! {
+            $($(#[$edoc])* $ename = $evalue;)+
+        }
         $(
             $(#[$gdoc])*
             pub const $gname: &str = $gvalue;
         )*
-
-        /// Every key sharerr treats as operator-editable: what `vault set`
-        /// warns outside of, and what the web UI offers as editable fields.
-        /// Generated keys are deliberately not here — see their own doc
-        /// comments in the `generated` block above.
-        pub const ALL: &[&str] = &[$($ename),+];
     };
 }

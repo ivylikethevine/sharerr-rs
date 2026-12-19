@@ -27,13 +27,12 @@
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
-use base64::Engine as _;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sharerr_client::{
-    AddRequest, ClientError, ClientKind, Result, SeedingLimits, SessionSlot, TorrentClient,
-    TorrentFileEntry, TorrentSummary, http_client, rpc_endpoint,
+    AddRequest, ClientError, ClientKind, Result, RpcConnection, SeedingLimits, SessionSlot,
+    TorrentClient, TorrentFileEntry, TorrentSummary, rpc_endpoint,
 };
 use url::Url;
 
@@ -55,8 +54,7 @@ const UNKNOWN_METHOD: i64 = 2;
 /// A Deluge Web client. Holds the session cookie, so signing in is paid once
 /// rather than on every call.
 pub struct DelugeClient {
-    http: reqwest::Client,
-    endpoint: Url,
+    connection: RpcConnection,
     password: SecretString,
     session: SessionSlot,
     /// Labels this client has seen exist, so an add does not ask `label.add`
@@ -68,12 +66,7 @@ pub struct DelugeClient {
 impl std::fmt::Debug for DelugeClient {
     /// Hand-written so the password cannot reach a log through a derived `Debug`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        sharerr_client::debug_redacted(
-            f,
-            "DelugeClient",
-            &[("endpoint", &self.endpoint.as_str() as &dyn std::fmt::Debug)],
-            &["password"],
-        )
+        self.connection.debug_as(f, "DelugeClient")
     }
 }
 
@@ -98,8 +91,7 @@ impl DelugeClient {
     /// `http://host:8112`, with any reverse-proxy subpath preserved.
     pub fn new(base: &Url, password: SecretString) -> Result<Self> {
         Ok(Self {
-            http: http_client()?,
-            endpoint: rpc_endpoint(base, RPC_PATH)?,
+            connection: RpcConnection::without_auth(KIND, rpc_endpoint(base, RPC_PATH)?)?,
             password,
             session: SessionSlot::default(),
             labels: std::sync::Mutex::default(),
@@ -109,15 +101,12 @@ impl DelugeClient {
     /// One round trip, keeping any session cookie the answer carries.
     async fn post(&self, method: &str, params: &Value) -> Result<Reply> {
         let body = json!({ "method": method, "params": params, "id": 1 });
-        let mut request = self.http.post(self.endpoint.clone()).json(&body);
+        let mut request = self.connection.post().json(&body);
         if let Some(session) = self.session.get() {
             request = request.header(reqwest::header::COOKIE, session);
         }
 
-        let response = request
-            .send()
-            .await
-            .map_err(|e| sharerr_client::unreachable(KIND, self.endpoint.as_str(), &e))?;
+        let response = self.connection.send(request).await?;
         sharerr_client::check_status(KIND, response.status(), method)?;
 
         let cookie = response
@@ -411,7 +400,7 @@ impl TorrentClient for DelugeClient {
         options.insert("add_paused".to_owned(), json!(false));
         options.insert("seed_mode".to_owned(), json!(request.skip_checking));
 
-        let metainfo = base64::engine::general_purpose::STANDARD.encode(request.data);
+        let metainfo = sharerr_client::base64(request.data);
         let added = self
             .rpc(
                 "core.add_torrent_file",
@@ -476,9 +465,9 @@ impl TorrentClient for DelugeClient {
         self.write_trackers(hash, trackers).await
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
         let options = limit_options(limits);
-        self.rpc("core.set_torrent_options", json!([[hash], options]))
+        self.rpc("core.set_torrent_options", json!([hashes, options]))
             .await
             .map(drop)
     }
@@ -489,6 +478,7 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use base64::Engine as _;
     use sharerr_testkit::mock::urls;
     use std::sync::LazyLock;
     use wiremock::matchers::{body_partial_json, header, method};
@@ -1032,7 +1022,11 @@ mod tests {
     fn a_subpath_base_url_keeps_its_prefix() {
         let base = Url::parse("http://box.lan/deluge").unwrap();
         let client = DelugeClient::new(&base, SecretString::from(password())).unwrap();
-        assert_eq!(client.endpoint.as_str(), "http://box.lan/deluge/json");
+        let rendered = format!("{client:?}");
+        assert!(
+            rendered.contains("\"http://box.lan/deluge/json\""),
+            "{rendered}"
+        );
     }
 
     #[test]

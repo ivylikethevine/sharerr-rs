@@ -55,13 +55,38 @@ impl Default for LibraryRow {
 
 /// Which page of the guided first-run is showing. Order matches the
 /// progression the roadmap describes: services, then paths, then tracker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Read from the `/wizard/{step}` path, by its lowercase name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum WizardStep {
     Welcome,
     Services,
     Paths,
     Tracker,
     Done,
+}
+
+/// The qBittorrent form's fields, which Settings and the wizard both render.
+#[derive(Debug)]
+pub struct QbitFields {
+    pub url: String,
+    /// Whether a qBittorrent API key is stored — the sole credential qBittorrent
+    /// authenticates with; there is no username/password fallback.
+    pub api_key_set: bool,
+    pub category: String,
+    pub tag: String,
+    pub skip_checking: bool,
+}
+
+/// The tracker form's fields, which Settings and the wizard both render.
+#[derive(Debug)]
+pub struct TrackerFields {
+    pub advertised_host: String,
+    pub port: String,
+    /// The expressive alternative to host+port: a full base URL with scheme and
+    /// path prefix. Empty when unset.
+    pub advertised_url: String,
+    pub token_set: bool,
 }
 
 /// The guided first-run: a handful of the same forms `SettingsPage` renders,
@@ -76,7 +101,7 @@ pub struct WizardPage {
     pub step: WizardStep,
     pub saved: Option<String>,
     pub master_key_present: bool,
-    pub locks: std::collections::BTreeMap<String, String>,
+    pub locks: &'static std::collections::BTreeMap<String, String>,
 
     pub tag: String,
     /// Sonarr and Radarr only — the two most instances run. The rest of the
@@ -84,18 +109,11 @@ pub struct WizardPage {
     /// disclosure there.
     pub arrs: Vec<ArrSection>,
 
-    pub qbit_url: String,
-    pub qbit_api_key_set: bool,
-    pub qbit_category: String,
-    pub qbit_tag: String,
-    pub qbit_skip_checking: bool,
+    pub qbit: QbitFields,
 
     pub path_map: Vec<PathRow>,
 
-    pub tracker_advertised_host: String,
-    pub tracker_port: String,
-    pub tracker_advertised_url: String,
-    pub tracker_token_set: bool,
+    pub tracker: TrackerFields,
 }
 
 #[derive(Debug, Template)]
@@ -114,7 +132,7 @@ pub struct SettingsPage {
     pub master_key_present: bool,
     /// Config paths currently pinned by a `SHARERR_*` variable, mapped to the
     /// variable's name. Consulted per field by the template.
-    pub locks: std::collections::BTreeMap<String, String>,
+    pub locks: &'static std::collections::BTreeMap<String, String>,
 
     pub tag: String,
 
@@ -139,13 +157,7 @@ pub struct SettingsPage {
     /// reasoning as [`Self::secondary_arr_configured`].
     pub unselected_client_configured: bool,
 
-    pub qbit_url: String,
-    /// Whether a qBittorrent API key is stored — the sole credential qBittorrent
-    /// authenticates with; there is no username/password fallback.
-    pub qbit_api_key_set: bool,
-    pub qbit_category: String,
-    pub qbit_tag: String,
-    pub qbit_skip_checking: bool,
+    pub qbit: QbitFields,
 
     pub transmission_url: String,
     pub transmission_username: String,
@@ -194,12 +206,7 @@ pub struct SettingsPage {
     /// [`sharerr_core::config::FeedConfig::magnet_links`].
     pub feed_magnet_links: bool,
 
-    pub tracker_advertised_host: String,
-    pub tracker_port: String,
-    /// The expressive alternative to host+port: a full base URL with scheme and
-    /// path prefix. Empty when unset.
-    pub tracker_advertised_url: String,
-    pub tracker_token_set: bool,
+    pub tracker: TrackerFields,
     /// Whether a rotation is in progress — the previous token is still being
     /// accepted alongside the current one. See
     /// `crate::web::settings::rotate_tracker_token`.

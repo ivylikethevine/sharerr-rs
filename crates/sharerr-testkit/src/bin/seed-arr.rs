@@ -51,8 +51,8 @@ use sharerr_testkit::library::{
     SERIES_ID, SERIES_IMDB_ID, SERIES_TITLE, SERIES_TVDB_ID, SERIES_TVMAZE_ID, TAG_LABEL, TRACKS,
     book_files, movie_files, music_files, tv_files,
 };
-use sqlx::sqlite::{SqliteConnectOptions, SqlitePool};
-use sqlx::{Executor, Row};
+use sqlx::Row;
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool};
 
 /// The *arr apps store timestamps as text. Any fixed instant will do — nothing
 /// sharerr reads depends on it — but it must parse, or their API throws while
@@ -194,7 +194,9 @@ async fn run(args: &Args) -> anyhow::Result<()> {
 
     if let Some(radarr_wanted_db) = &args.radarr_wanted {
         let db = open(radarr_wanted_db).await?;
-        seed_radarr_wanted(&db).await?;
+        let mut tx = db.begin().await?;
+        seed_radarr_wanted(&mut tx).await?;
+        tx.commit().await?;
         db.close().await;
         println!(
             "seeded a wanted (untagged, fileless) {MOVIE_TITLE:?} for a second Radarr's own automatic search"
@@ -205,22 +207,27 @@ async fn run(args: &Args) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Open one app's database, make sure the tag exists, seed `files`, and close.
+/// Open one app's database, make sure the tag exists, seed `files` in one
+/// transaction, and close.
 async fn seed_one(
     path: &std::path::Path,
     files: &[MediaFile],
-    seed: impl AsyncFn(&SqlitePool, i64, &[MediaFile]) -> anyhow::Result<()>,
+    seed: impl AsyncFn(&mut SqliteConnection, i64, &[MediaFile]) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     let db = open(path).await?;
-    let tag_id = ensure_tag(&db).await?;
-    seed(&db, tag_id, files).await?;
+    let mut tx = db.begin().await?;
+    let tag_id = ensure_tag(&mut tx).await?;
+    seed(&mut tx, tag_id, files).await?;
+    tx.commit().await?;
     db.close().await;
     Ok(())
 }
 
 /// Register a read-only mount as a root folder; never one the app itself owns.
-async fn ensure_root(db: &SqlitePool, path: &str) -> anyhow::Result<()> {
-    db.execute(sqlx::query("INSERT OR IGNORE INTO RootFolders (Path) VALUES (?)").bind(path))
+async fn ensure_root(db: &mut SqliteConnection, path: &str) -> anyhow::Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO RootFolders (Path) VALUES (?)")
+        .bind(path)
+        .execute(&mut *db)
         .await?;
     Ok(())
 }
@@ -244,13 +251,15 @@ async fn open(path: &std::path::Path) -> anyhow::Result<SqlitePool> {
 }
 
 /// Create the tag if it is absent, and return whatever id it has.
-async fn ensure_tag(db: &SqlitePool) -> anyhow::Result<i64> {
-    db.execute(sqlx::query("INSERT OR IGNORE INTO Tags (Label) VALUES (?)").bind(TAG_LABEL))
+async fn ensure_tag(db: &mut SqliteConnection) -> anyhow::Result<i64> {
+    sqlx::query("INSERT OR IGNORE INTO Tags (Label) VALUES (?)")
+        .bind(TAG_LABEL)
+        .execute(&mut *db)
         .await?;
 
     let row = sqlx::query("SELECT Id FROM Tags WHERE Label = ?")
         .bind(TAG_LABEL)
-        .fetch_one(db)
+        .fetch_one(&mut *db)
         .await?;
     Ok(row.get::<i64, _>("Id"))
 }
@@ -265,7 +274,11 @@ fn relative_path(arr_path: &str, folder_prefix: &str) -> String {
         .to_owned()
 }
 
-async fn seed_sonarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyhow::Result<()> {
+async fn seed_sonarr(
+    db: &mut SqliteConnection,
+    tag_id: i64,
+    files: &[MediaFile],
+) -> anyhow::Result<()> {
     let series_path = format!("{ARR_TV_PREFIX}/{SERIES_FOLDER}");
     let tags = format!("[{tag_id}]");
     let seasons = r#"[{"seasonNumber":2,"monitored":true}]"#;
@@ -299,7 +312,7 @@ async fn seed_sonarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(seasons)
     .bind(&tags)
     .bind(ADDED)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     for file in files {
@@ -317,7 +330,7 @@ async fn seed_sonarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
         .bind(file.scene_name.as_deref())
         .bind(QUALITY)
         .bind(LANGUAGES)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
     }
 
@@ -337,14 +350,18 @@ async fn seed_sonarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
         .bind(episode)
         .bind(format!("Episode {episode}"))
         .bind(file_id)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
     }
 
     Ok(())
 }
 
-async fn seed_radarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyhow::Result<()> {
+async fn seed_radarr(
+    db: &mut SqliteConnection,
+    tag_id: i64,
+    files: &[MediaFile],
+) -> anyhow::Result<()> {
     let movie_path = format!("{ARR_MOVIE_PREFIX}/{MOVIE_FOLDER}");
     let tags = format!("[{tag_id}]");
     let file = files
@@ -366,7 +383,7 @@ async fn seed_radarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(&tags)
     .bind(file.file_id)
     .bind(MOVIE_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -383,7 +400,7 @@ async fn seed_radarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(file.scene_name.as_deref())
     .bind(QUALITY)
     .bind(LANGUAGES)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     Ok(())
@@ -395,7 +412,7 @@ async fn seed_radarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
 /// has something to match the first Radarr's shared release against by
 /// `TmdbId`). Radarr 5 keeps this in its own table, so it has to exist
 /// before either caller's `Movies` row can point at it.
-async fn insert_movie_metadata(db: &SqlitePool) -> anyhow::Result<()> {
+async fn insert_movie_metadata(db: &mut SqliteConnection) -> anyhow::Result<()> {
     sqlx::query(
         "INSERT OR REPLACE INTO MovieMetadata (
              Id, TmdbId, ImdbId, Images, Genres, Title, SortTitle, CleanTitle,
@@ -412,7 +429,7 @@ async fn insert_movie_metadata(db: &SqlitePool) -> anyhow::Result<()> {
     .bind(MOVIE_TITLE)
     .bind(clean(MOVIE_TITLE))
     .bind(MOVIE_YEAR)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
     Ok(())
 }
@@ -425,7 +442,7 @@ async fn insert_movie_metadata(db: &SqlitePool) -> anyhow::Result<()> {
 /// this function so its real automatic-search-and-grab flow has a matching
 /// `TmdbId` to search for, without B's own sharerr ever discovering or
 /// tagging the row itself.
-async fn seed_radarr_wanted(db: &SqlitePool) -> anyhow::Result<()> {
+async fn seed_radarr_wanted(db: &mut SqliteConnection) -> anyhow::Result<()> {
     let movie_path = format!("{ARR_MOVIE_PREFIX}/{MOVIE_FOLDER}");
 
     ensure_root(db, ARR_MOVIE_PREFIX).await?;
@@ -441,7 +458,7 @@ async fn seed_radarr_wanted(db: &SqlitePool) -> anyhow::Result<()> {
     .bind(&movie_path)
     .bind(ADDED)
     .bind(MOVIE_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     Ok(())
@@ -464,7 +481,11 @@ async fn seed_radarr_wanted(db: &SqlitePool) -> anyhow::Result<()> {
 /// `AlbumReleases`), the same way Radarr 5 splits `MovieMetadata` from `Movies`.
 /// Unlike `EpisodeFiles`/`MovieFiles`, `TrackFiles.Path` holds the *full* path —
 /// there is no `RelativePath` column to join against the artist's own `Path`.
-async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyhow::Result<()> {
+async fn seed_lidarr(
+    db: &mut SqliteConnection,
+    tag_id: i64,
+    files: &[MediaFile],
+) -> anyhow::Result<()> {
     let artist_path = format!("{ARR_MUSIC_PREFIX}/{ARTIST_FOLDER}");
     let tags = format!("[{tag_id}]");
 
@@ -478,7 +499,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(ARTIST_ID)
     .bind(ARTIST_FOREIGN_ID)
     .bind(ARTIST_NAME)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -494,7 +515,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(&tags)
     .bind(ADDED)
     .bind(ARTIST_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -509,7 +530,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(clean(ALBUM_TITLE))
     .bind(ADDED)
     .bind(ARTIST_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     // The specific pressing `Tracks` points at, distinct from the album itself —
@@ -523,7 +544,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
     .bind(ALBUM_RELEASE_FOREIGN_ID)
     .bind(ALBUM_ID)
     .bind(ALBUM_TITLE)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     for file in files {
@@ -541,7 +562,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
         .bind(ADDED)
         .bind(ADDED)
         .bind(&file.arr_path)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
     }
 
@@ -561,7 +582,7 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
         .bind(foreign_track_id)
         .bind(ALBUM_ID)
         .bind(ARTIST_ID)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
     }
 
@@ -574,17 +595,20 @@ async fn seed_lidarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyho
 /// is the full path. Columns confirmed against Bookshelf's own schema;
 /// profile id 1 is the "eBook" quality and "Standard" metadata profile a
 /// fresh database creates.
-async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyhow::Result<()> {
+async fn seed_readarr(
+    db: &mut SqliteConnection,
+    tag_id: i64,
+    files: &[MediaFile],
+) -> anyhow::Result<()> {
     let author_path = format!("{ARR_BOOK_PREFIX}/{AUTHOR_FOLDER}");
     let tags = format!("[{tag_id}]");
 
-    db.execute(
-        sqlx::query(
-            "INSERT OR IGNORE INTO RootFolders (Path, Name, IsCalibreLibrary) VALUES (?, ?, 0)",
-        )
-        .bind(ARR_BOOK_PREFIX)
-        .bind("Books"),
+    sqlx::query(
+        "INSERT OR IGNORE INTO RootFolders (Path, Name, IsCalibreLibrary) VALUES (?, ?, 0)",
     )
+    .bind(ARR_BOOK_PREFIX)
+    .bind("Books")
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -600,7 +624,7 @@ async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyh
     .bind(AUTHOR_NAME.to_lowercase())
     .bind(last_first(AUTHOR_NAME))
     .bind(last_first(AUTHOR_NAME).to_lowercase())
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -615,7 +639,7 @@ async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyh
     .bind(&tags)
     .bind(ADDED)
     .bind(AUTHOR_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -632,7 +656,7 @@ async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyh
     .bind(ADDED)
     .bind(clean(BOOK_TITLE))
     .bind(ADDED)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     sqlx::query(
@@ -647,7 +671,7 @@ async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyh
     .bind(BOOK_ISBN13)
     .bind(BOOK_TITLE)
     .bind(EDITION_FOREIGN_ID)
-    .execute(db)
+    .execute(&mut *db)
     .await?;
 
     for file in files {
@@ -665,7 +689,7 @@ async fn seed_readarr(db: &SqlitePool, tag_id: i64, files: &[MediaFile]) -> anyh
         .bind(ADDED)
         .bind(ADDED)
         .bind(&file.arr_path)
-        .execute(db)
+        .execute(&mut *db)
         .await?;
     }
 

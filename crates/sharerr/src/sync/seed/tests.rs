@@ -716,6 +716,20 @@ fn save_path_containment_respects_component_boundaries() {
     ));
 }
 
+/// With a content path known, only a directory above the target is asked
+/// for its files: a single-file sibling under the same save path cannot hold
+/// it.
+#[test]
+fn content_path_containment_skips_single_file_siblings() {
+    let target = Path::new("/downloads/tv/Show/ep.mkv");
+    let sibling = summary("aa", "/downloads/tv", "/downloads/tv/other.mkv");
+    let season = summary("bb", "/downloads/tv", "/downloads/tv/Show");
+    let itself = summary("cc", "/downloads/tv/Show", "/downloads/tv/Show/ep.mkv");
+    assert!(!could_contain(&sibling, target));
+    assert!(could_contain(&season, target));
+    assert!(!could_contain(&itself, target));
+}
+
 #[test]
 fn a_multi_file_torrent_is_matched_through_its_file_list() {
     let files = [

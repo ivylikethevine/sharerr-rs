@@ -177,6 +177,46 @@ pub fn verify(record: &EndpointRecord) -> Result<(), &'static str> {
         .map_err(|_| "signature does not verify")
 }
 
+/// A record of `endpoints` at `signed_at`, signed by `key`: the one signer,
+/// so every record is built the way [`verify`] checks it.
+pub fn sign(
+    key: &ed25519_dalek::SigningKey,
+    endpoints: Vec<RecordEndpoint>,
+    signed_at: i64,
+) -> Result<EndpointRecord, serde_json::Error> {
+    use ed25519_dalek::Signer as _;
+    let pubkey = hex::encode(key.verifying_key().to_bytes());
+    let bytes = signable_bytes(&pubkey, &endpoints, signed_at)?;
+    let signature = hex::encode(key.sign(&bytes).to_bytes());
+    Ok(EndpointRecord {
+        pubkey,
+        endpoints,
+        signed_at,
+        signature,
+    })
+}
+
+/// Whether to take `record` at all, as of `now`: its signature verifies, and
+/// its `signed_at` is no further ahead than clock skew explains. Freshness is
+/// decided by comparing `signed_at` values, so an unclamped future one would
+/// lock its subject's slot until this host's clock caught up.
+pub fn admit(record: &EndpointRecord, now: i64) -> Result<(), &'static str> {
+    verify(record)?;
+    if record.signed_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
+        return Err("signed too far in the future");
+    }
+    Ok(())
+}
+
+/// [`admit`], from the identity `pubkey` and no other. Compared exactly, as
+/// every comparison of pubkeys is: each side writes lowercase hex.
+pub fn admit_as(record: &EndpointRecord, pubkey: &str, now: i64) -> Result<(), &'static str> {
+    if record.pubkey != pubkey {
+        return Err("signed by a different identity");
+    }
+    admit(record, now)
+}
+
 /// Whether `value` has the shape of 32 bytes in hex: an Ed25519 public key, or a
 /// key hash, the SHA-256 digest both sides derive from the shared API key without
 /// either needing to send it.
@@ -208,10 +248,30 @@ fn now_epoch() -> i64 {
 /// sweep needs — one lock for both, since they are only ever read or written
 /// together (see [`LighthouseState::report`]).
 struct Records {
-    map: HashMap<String, EndpointRecord>,
+    map: HashMap<String, Stored>,
     /// Epoch seconds of the last expiry sweep of a full table — see
     /// [`SWEEP_INTERVAL_SECS`].
     last_sweep_at: i64,
+}
+
+/// A stored record and the JSON a lookup answers with, serialised once when
+/// it is stored rather than on every lookup.
+struct Stored {
+    record: EndpointRecord,
+    json: axum::body::Bytes,
+}
+
+impl Stored {
+    fn new(record: EndpointRecord) -> Self {
+        let json = record_json(&record);
+        Self { record, json }
+    }
+}
+
+/// `record` as the lookup route's body. Serialising plain strings and
+/// numbers cannot fail; an empty body would be the answer if it somehow did.
+fn record_json(record: &EndpointRecord) -> axum::body::Bytes {
+    serde_json::to_vec(record).unwrap_or_default().into()
 }
 
 /// The whole lighthouse: a map of key hash to latest record, plus the secret
@@ -344,17 +404,32 @@ impl LighthouseState {
         if !is_hex_32_bytes(&key_hash) {
             return Err(ReportError::BadKeyHash);
         }
-        verify(&record).map_err(|_| ReportError::InvalidRecord)?;
         let now = now_epoch();
         if record.signed_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
             return Err(ReportError::FutureTimestamp);
         }
+        // The cheap refusal first, under the shared lock: a full table with a
+        // sweep not yet due refuses a new key hash before paying for a
+        // signature check, and a flood of them never takes the write lock.
+        {
+            let records = self.records.read().unwrap_or_else(PoisonError::into_inner);
+            if !records.map.contains_key(&key_hash)
+                && records.map.len() >= MAX_RECORDS
+                && now.saturating_sub(records.last_sweep_at) < SWEEP_INTERVAL_SECS
+            {
+                return Err(ReportError::Full);
+            }
+        }
+        verify(&record).map_err(|_| ReportError::InvalidRecord)?;
 
         let mut records = self.records.write().unwrap_or_else(PoisonError::into_inner);
         // A single lookup does double duty: the `else` branch below only runs
         // when this already reported "not present", so there is no separate
         // `contains_key` call to repeat it.
-        if let Some(existing) = records.map.get(&key_hash) {
+        if let Some(Stored {
+            record: existing, ..
+        }) = records.map.get(&key_hash)
+        {
             // An expired record no longer holds its pubkey — see the rotation
             // path in the doc comment. Decided here rather than left to the
             // capacity sweep below, which only runs when the table is full and
@@ -364,7 +439,7 @@ impl LighthouseState {
             // Before the staleness check, not after: a displacement attempt
             // that also happens to be stale is still a displacement attempt,
             // and an operator reading `stale` would go looking at clocks.
-            if !expired && !existing.pubkey.eq_ignore_ascii_case(&record.pubkey) {
+            if !expired && existing.pubkey != record.pubkey {
                 return Err(ReportError::PubkeyMismatch);
             }
 
@@ -383,12 +458,12 @@ impl LighthouseState {
             records.last_sweep_at = now;
             records
                 .map
-                .retain(|_, stored| now.saturating_sub(stored.signed_at) < RECORD_TTL_SECS);
+                .retain(|_, stored| now.saturating_sub(stored.record.signed_at) < RECORD_TTL_SECS);
             if records.map.len() >= MAX_RECORDS {
                 return Err(ReportError::Full);
             }
         }
-        records.map.insert(key_hash, record);
+        records.map.insert(key_hash, Stored::new(record));
         Ok(ReportOutcome::Accepted)
     }
 
@@ -399,10 +474,21 @@ impl LighthouseState {
     pub fn lookup(&self, key_hash: &str) -> EndpointRecord {
         let records = self.records.read().unwrap_or_else(PoisonError::into_inner);
         if let Some(stored) = records.map.get(key_hash) {
-            return stored.clone();
+            return stored.record.clone();
         }
         drop(records);
         self.decoy(key_hash)
+    }
+
+    /// [`Self::lookup`] as the route's JSON body: a stored record's bytes are
+    /// shared rather than cloned and serialised again.
+    fn lookup_json(&self, key_hash: &str) -> axum::body::Bytes {
+        let records = self.records.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(stored) = records.map.get(key_hash) {
+            return stored.json.clone();
+        }
+        drop(records);
+        record_json(&self.decoy(key_hash))
     }
 
     fn decoy(&self, key_hash: &str) -> EndpointRecord {
@@ -569,7 +655,11 @@ async fn lookup(
         // some other shape of response.
         hash_key(&key_hash)
     };
-    axum::Json(state.lookup(&key_hash)).into_response()
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        state.lookup_json(&key_hash),
+    )
+        .into_response()
 }
 
 /// `GET /lighthouse/v1/health` — liveness only, no state consulted. Under the
@@ -618,6 +708,37 @@ pub fn api_spec() -> utoipa::openapi::OpenApi {
     api_router().split_for_parts().1
 }
 
+/// A process's log subscriber, built apart from installing it so every shape
+/// can be exercised in a test: `RUST_LOG` when set, else `fallback`; one JSON
+/// object per line when `json`, which keeps each line's target for a log
+/// pipeline to filter on, else text, with the target only where `text_target`.
+pub fn log_subscriber(
+    fallback: &str,
+    json: bool,
+    text_target: bool,
+) -> Box<dyn tracing::Subscriber + Send + Sync> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(fallback));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    if json {
+        Box::new(builder.json().finish())
+    } else {
+        Box::new(builder.with_target(text_target).finish())
+    }
+}
+
+/// The report route, for a client to build its URL from. `#[utoipa::path]`
+/// takes only a literal, so a test holds this and [`LOOKUP_PATH`] to
+/// [`api_spec`].
+pub const REPORT_PATH: &str = "/lighthouse/v1/report/{key_hash}";
+/// The lookup route; see [`REPORT_PATH`].
+pub const LOOKUP_PATH: &str = "/lighthouse/v1/lookup/{key_hash}";
+
+/// `route` with its `{key_hash}` filled in.
+pub fn route_for(route: &str, key_hash: &str) -> String {
+    route.replace("{key_hash}", key_hash)
+}
+
 /// Resolves on SIGINT or SIGTERM; never resolves if neither can be listened
 /// for, so the server simply runs as before.
 ///
@@ -663,6 +784,16 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
     use tower::ServiceExt;
 
+    /// The exported routes a client builds on are the ones the handlers serve.
+    #[test]
+    fn the_exported_routes_are_the_served_ones() {
+        let spec = api_spec();
+        for route in [REPORT_PATH, LOOKUP_PATH] {
+            assert!(spec.paths.paths.contains_key(route), "{route}");
+        }
+        assert_eq!(route_for(LOOKUP_PATH, "abc"), "/lighthouse/v1/lookup/abc");
+    }
+
     /// Distinct, non-constant key material for a test identity.
     ///
     /// `seed` distinguishes one test identity from another — 1 is Alex, 2 is
@@ -685,20 +816,28 @@ mod tests {
 
     fn signed_record(seed: u8, addr: &str, signed_at: i64) -> EndpointRecord {
         let signing = SigningKey::from_bytes(&test_key_bytes(seed));
-        let pubkey = hex::encode(signing.verifying_key().to_bytes());
         let endpoints = vec![RecordEndpoint {
             kind: "tracker".to_owned(),
             addr: addr.to_owned(),
             observed_at: signed_at,
         }];
-        let bytes = signable_bytes(&pubkey, &endpoints, signed_at).unwrap();
-        let signature = hex::encode(signing.sign(&bytes).to_bytes());
-        EndpointRecord {
-            pubkey,
-            endpoints,
-            signed_at,
-            signature,
-        }
+        sign(&signing, endpoints, signed_at).unwrap()
+    }
+
+    #[test]
+    fn admission_wants_a_valid_signature_a_sane_clock_and_the_expected_identity() {
+        let now = now_epoch();
+        let record = signed_record(1, "http://203.0.113.9:1", now);
+        assert!(admit(&record, now).is_ok());
+        assert!(admit_as(&record, &record.pubkey, now).is_ok());
+        assert!(admit_as(&record, &record.pubkey.to_ascii_uppercase(), now).is_err());
+
+        let future = signed_record(1, "http://203.0.113.9:1", now + MAX_FUTURE_SKEW_SECS + 60);
+        assert!(admit(&future, now).is_err());
+
+        let mut tampered = record;
+        tampered.signed_at += 1;
+        assert!(admit(&tampered, now).is_err());
     }
 
     /// A fresh random decoy secret for each run.
@@ -846,11 +985,11 @@ mod tests {
         assert_eq!(state.lookup(&key_hash).endpoints[0].addr, "203.0.113.9:2");
     }
 
-    /// Hex case is not identity. A record whose pubkey differs from the pinned
-    /// one only in case is the same key, and refusing it would strand a peer
-    /// whose encoder disagreed with ours about capitalisation.
+    /// Pubkeys are compared exactly, as gossip and pairing compare them: every
+    /// sharerr writes lowercase hex, so a record spelling the pinned key in
+    /// another case is refused like any other identity.
     #[tokio::test]
-    async fn a_pinned_pubkey_is_matched_regardless_of_hex_case() {
+    async fn a_pinned_pubkey_is_matched_exactly() {
         let state = state();
         let key_hash = hash_key("k");
         let now = now_epoch();
@@ -868,8 +1007,10 @@ mod tests {
             signable_bytes(&same_key.pubkey, &same_key.endpoints, same_key.signed_at).unwrap();
         same_key.signature = hex::encode(signing.sign(&bytes).to_bytes());
 
-        let outcome = state.report(&key_hash, same_key).unwrap();
-        assert_eq!(outcome, ReportOutcome::Accepted);
+        assert_eq!(
+            state.report(&key_hash, same_key),
+            Err(ReportError::PubkeyMismatch)
+        );
     }
 
     /// The refusal has to reach the reporter as its own status: the client
@@ -1108,7 +1249,9 @@ mod tests {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             for i in 0..MAX_RECORDS {
-                records.map.insert(format!("{i:064x}"), record.clone());
+                records
+                    .map
+                    .insert(format!("{i:064x}"), Stored::new(record.clone()));
             }
         }
 
@@ -1150,7 +1293,7 @@ mod tests {
                 .write()
                 .unwrap_or_else(PoisonError::into_inner);
             let aged = records.map.get_mut(&format!("{:064x}", 1)).unwrap();
-            aged.signed_at = now - RECORD_TTL_SECS - 1;
+            aged.record.signed_at = now - RECORD_TTL_SECS - 1;
         }
         assert_eq!(
             state.report(&newcomer, record.clone()),

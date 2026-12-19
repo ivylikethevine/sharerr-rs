@@ -79,6 +79,20 @@ impl RtorrentClient {
     }
 }
 
+/// A torrent's content path: `d.base_path` while it is open, which rTorrent
+/// leaves empty while it is closed. Then a multi-file torrent's
+/// `d.directory` is its content directory already, and a single file sits
+/// in it under the torrent's name.
+fn content_path(base_path: String, directory: &str, name: &str, multi_file: bool) -> String {
+    if !base_path.is_empty() {
+        base_path
+    } else if multi_file {
+        directory.to_owned()
+    } else {
+        sharerr_client::content_path(directory, name)
+    }
+}
+
 #[async_trait]
 impl TorrentClient for RtorrentClient {
     fn kind(&self) -> ClientKind {
@@ -109,6 +123,7 @@ impl TorrentClient for RtorrentClient {
                     Param::Str("d.name="),
                     Param::Str("d.directory="),
                     Param::Str("d.base_path="),
+                    Param::Str("d.is_multi_file="),
                     Param::Str("d.complete="),
                     Param::Str("d.is_active="),
                     Param::Str("d.ratio="),
@@ -118,14 +133,30 @@ impl TorrentClient for RtorrentClient {
 
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
-            let [hash, name, directory, base_path, complete, active, ratio] =
-                take("d.multicall2", row)?;
+            let [
+                hash,
+                name,
+                directory,
+                base_path,
+                multi_file,
+                complete,
+                active,
+                ratio,
+            ] = take("d.multicall2", row)?;
 
+            let name = into_string(name);
+            let directory = into_string(directory);
+            let content_path = content_path(
+                into_string(base_path),
+                &directory,
+                &name,
+                as_bool(&multi_file),
+            );
             out.push(TorrentSummary {
                 hash: as_str(&hash).to_ascii_lowercase(),
-                name: into_string(name),
-                save_path: into_string(directory),
-                content_path: into_string(base_path),
+                name,
+                save_path: directory,
+                content_path,
                 is_seeding: as_bool(&complete) && as_bool(&active),
                 // Stopped and paused downloads are both inactive.
                 is_stopped: !as_bool(&active),
@@ -207,12 +238,14 @@ impl TorrentClient for RtorrentClient {
         self.set_limits(request.info_hash, &request.limits).await
     }
 
-    async fn apply_limits(&self, hash: &str, limits: &SeedingLimits) -> Result<()> {
-        // Re-defining the hash-named throttle at the new rate is how a
-        // changed cap reaches a download already assigned to it.
+    async fn apply_limits(&self, hashes: &[&str], limits: &SeedingLimits) -> Result<()> {
+        // Re-defining each hash-named throttle at the new rate is how a
+        // changed cap reaches a download already assigned to it; one throttle
+        // per torrent, so one call per torrent.
         if let Some(kib) = limits.upload_limit_kib {
-            let hash = hash.to_ascii_lowercase();
-            self.throttle(&hash, kib).await?;
+            for hash in hashes {
+                self.throttle(&hash.to_ascii_lowercase(), kib).await?;
+            }
         }
         if limits.ratio_limit.is_some() {
             // No native per-torrent ratio limit: see the module docs.
@@ -380,14 +413,15 @@ mod tests {
     }
 
     /// The shape `d.multicall2` actually returns: an outer array of one inner
-    /// array per torrent. The last three cells — complete, is_active, ratio —
-    /// come back as rTorrent's own i8, not a <boolean> or <double> tag.
-    fn multicall_body(rows: &[[&str; 7]]) -> String {
+    /// array per torrent. The last four cells — is_multi_file, complete,
+    /// is_active, ratio — come back as rTorrent's own i8, not a <boolean> or
+    /// <double> tag.
+    fn multicall_body(rows: &[[&str; 8]]) -> String {
         let mut inner = String::new();
         for row in rows {
             inner.push_str("<value><array><data>");
             for (i, cell) in row.iter().enumerate() {
-                if i >= 5 {
+                if i >= 4 {
                     let _ = write!(inner, "<value><i8>{cell}</i8></value>");
                 } else {
                     let _ = write!(inner, "<value><string>{cell}</string></value>");
@@ -433,12 +467,31 @@ mod tests {
                     "a",
                     "/downloads",
                     "/downloads/a",
+                    "0",
                     "1",
                     "1",
                     "1850",
                 ],
-                ["123456", "b", "/downloads", "/downloads/b", "0", "1", "0"],
-                ["fedcba", "c", "/downloads", "/downloads/c", "1", "0", "0"],
+                [
+                    "123456",
+                    "b",
+                    "/downloads",
+                    "/downloads/b",
+                    "0",
+                    "0",
+                    "1",
+                    "0",
+                ],
+                [
+                    "fedcba",
+                    "c",
+                    "/downloads",
+                    "/downloads/c",
+                    "0",
+                    "1",
+                    "0",
+                    "0",
+                ],
             ])),
         )
         .await;
@@ -459,6 +512,35 @@ mod tests {
         assert_eq!(all[1].ratio, Some(0.0));
         // rTorrent has no per-torrent ratio-limit RPC at all.
         assert_eq!(all[0].ratio_limit, None);
+    }
+
+    /// A closed torrent reports no `d.base_path`: a single file is found under
+    /// its name in `d.directory`, and a multi-file torrent's `d.directory` is
+    /// already its content directory.
+    #[tokio::test]
+    async fn a_closed_torrent_derives_its_content_path() {
+        let server = MockServer::start().await;
+        respond_all(
+            &server,
+            ResponseTemplate::new(200).set_body_string(multicall_body(&[
+                ["aa", "ep.mkv", "/downloads", "", "0", "1", "0", "0"],
+                [
+                    "bb",
+                    "Season 1",
+                    "/downloads/Season 1",
+                    "",
+                    "1",
+                    "1",
+                    "0",
+                    "0",
+                ],
+            ])),
+        )
+        .await;
+
+        let all = client(&server).list().await.unwrap();
+        assert_eq!(all[0].content_path, "/downloads/ep.mkv");
+        assert_eq!(all[1].content_path, "/downloads/Season 1");
     }
 
     /// The constraint the whole project is built around: withdrawing a share

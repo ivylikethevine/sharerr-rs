@@ -848,18 +848,15 @@ fn announce_request(hash: &str, peer_id: [u8; 20]) -> sharerr_torrent::AnnounceR
 async fn swarm_rows_names_a_torrent_from_the_stored_title_and_counts_its_peers() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let hash = "ab".repeat(20);
-    serve
-        .swarms()
-        .announce(
-            &announce_request(&hash, [1; 20]),
-            "203.0.113.1:6881".parse().unwrap(),
-        )
-        .await;
+    serve.swarms().announce(
+        &announce_request(&hash, [1; 20]),
+        "203.0.113.1:6881".parse().unwrap(),
+    );
     let state = web_state(serve);
     let mut titles = HashMap::new();
     titles.insert(hash.as_str(), "Harborlight");
 
-    let rows = swarm_rows(&state, &titles).await;
+    let rows = swarm_rows(&state, &titles);
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].title, "Harborlight");
@@ -874,16 +871,13 @@ async fn swarm_rows_names_a_torrent_from_the_stored_title_and_counts_its_peers()
 async fn swarm_rows_falls_back_to_the_hash_when_untitled() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let hash = "cd".repeat(20);
-    serve
-        .swarms()
-        .announce(
-            &announce_request(&hash, [2; 20]),
-            "203.0.113.2:6881".parse().unwrap(),
-        )
-        .await;
+    serve.swarms().announce(
+        &announce_request(&hash, [2; 20]),
+        "203.0.113.2:6881".parse().unwrap(),
+    );
     let state = web_state(serve);
 
-    let rows = swarm_rows(&state, &HashMap::new()).await;
+    let rows = swarm_rows(&state, &HashMap::new());
 
     assert_eq!(rows.len(), 1);
     assert!(rows[0].title.starts_with("torrent "), "{:?}", rows[0].title);
@@ -899,17 +893,14 @@ async fn swarm_rows_caps_a_long_peer_list_and_counts_the_rest() {
     for i in 0..(MAX_SWARM_PEERS + 3) {
         let mut peer_id = [0u8; 20];
         peer_id[0] = i as u8;
-        serve
-            .swarms()
-            .announce(
-                &announce_request(&hash, peer_id),
-                format!("203.0.113.{}:6881", 10 + i).parse().unwrap(),
-            )
-            .await;
+        serve.swarms().announce(
+            &announce_request(&hash, peer_id),
+            format!("203.0.113.{}:6881", 10 + i).parse().unwrap(),
+        );
     }
     let state = web_state(serve);
 
-    let rows = swarm_rows(&state, &HashMap::new()).await;
+    let rows = swarm_rows(&state, &HashMap::new());
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].peers.len(), MAX_SWARM_PEERS);

@@ -11,14 +11,12 @@ description = "Torrent construction and tracker resolution for sharerr, over med
 workspace = true
 
 [dependencies]
-async-trait = { workspace = true }
 hex = { workspace = true }
 percent-encoding = { workspace = true }
 sha1 = { workspace = true }
 sha2 = { workspace = true }
 sharerr-core = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
 unicode-normalization = { workspace = true }
 url = { workspace = true }

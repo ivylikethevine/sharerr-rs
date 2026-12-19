@@ -254,6 +254,22 @@ directory its `output` names (`missed.txt` there lists the survivors).
 than `$TMPDIR`: each job copies the tree and builds it, a few GB apiece,
 which fills a RAM-backed `/tmp`.
 
+A mutant is code nobody has read, so `check.sh mutants` runs the sitting in
+a `bwrap` sandbox with PID, network, IPC and user namespaces of its own,
+inside a `systemd-run --user --scope` that caps its memory, tasks and CPU
+share; both tools are required, and the sitting refuses to start unless its
+namespaces differ from the caller's. Its filesystem is built up from `/usr`,
+`/etc` and `/sys` read-only, the toolchain and `PATH` tools read-only, and
+the cargo home and the repository read-write, with an empty `/tmp` and
+`$HOME`. The namespace's own loopback serves wiremock, and nothing has a
+route out, so `cargo fetch --locked` runs first, outside it. No product code
+sends a signal, spawns a process or deletes a file: it only listens for
+SIGTERM and Ctrl-C, renames the vault and config files it writes, and makes
+HTTP requests to configured URLs. Those mutants stay in the run, contained
+by the sandbox, rather than being excluded. `MUTANTS_MEMORY_MAX` (systemd's
+`MemoryMax=`, default `75%`) and `MUTANTS_TASKS_MAX` (default 4096) change
+the caps.
+
 Each mutant is tested against its own package's tests only, cargo-mutants'
 default. A mutant in `sharerr-core` that the `sharerr` crate's tests would
 catch reads as missed; `--test-workspace=true` asks the whole suite instead,
@@ -277,7 +293,7 @@ Survivors left on purpose after each crate's last run, at `-j 4`
   `sync_every`, `resolver`, `configured_sources`, `advertised_base`), which
   only the `sharerr` crate's tests reach; display text
   (`NotificationTrigger::prompt`, `MediaSource`'s `Display`,
-  `TorrentClientConfig::credential_name`); the `5 * 60` of
+  `ClientCredential::vault_key`); the `5 * 60` of
   `MAX_FUTURE_SKEW_SECS`; and one equivalent, `<` to `<=` in
   `QuietHours::contains`, since parsing refuses a window that opens and
   closes at the same minute.

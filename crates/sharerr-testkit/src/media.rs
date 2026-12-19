@@ -1,6 +1,5 @@
 //! Deterministic synthetic media files.
 
-use std::io::Write;
 use std::path::Path;
 
 /// Pseudo-random but reproducible bytes.
@@ -33,15 +32,13 @@ pub fn deterministic_bytes(seed: u64, len: usize) -> Vec<u8> {
 /// Write a synthetic media file, creating parent directories as needed.
 ///
 /// Sizes in tests are kilobytes, not gigabytes: the point is to exercise the
-/// hashing and path plumbing, not to move real volumes of data.
+/// hashing and path plumbing, not to move real volumes of data. Not synced to
+/// disk: every reader is a process on this machine, which sees the page cache.
 pub fn write_media_file(path: &Path, size: usize, seed: u64) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-
-    let mut file = std::fs::File::create(path)?;
-    file.write_all(&deterministic_bytes(seed, size))?;
-    file.sync_all()
+    std::fs::write(path, deterministic_bytes(seed, size))
 }
 
 #[cfg(test)]

@@ -29,7 +29,6 @@ mod web;
 
 use anyhow::Result;
 use clap::Parser;
-use tracing_subscriber::EnvFilter;
 
 use cli::{AccountCommand, Cli, Command, LogFormat, VaultCommand};
 
@@ -95,22 +94,15 @@ fn init_tracing(verbose: u8, format: LogFormat) {
 }
 
 /// `RUST_LOG` wins when set, so an operator can always get full control;
-/// otherwise `-v` / `-vv` pick a sensible level. `format` picks the line
-/// shape; JSON keeps the target, since a log pipeline filters on it. Built
-/// apart from installing it, so every combination can be exercised in a
-/// process that already has a subscriber.
+/// otherwise `-v` / `-vv` pick a sensible level. Text lines leave the target
+/// out.
 fn log_subscriber(verbose: u8, format: LogFormat) -> Box<dyn tracing::Subscriber + Send + Sync> {
     let fallback = match verbose {
         0 => "sharerr=info,warn",
         1 => "sharerr=debug,info",
         _ => "sharerr=trace,debug",
     };
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(fallback));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    match format {
-        LogFormat::Text => Box::new(builder.with_target(false).finish()),
-        LogFormat::Json => Box::new(builder.json().finish()),
-    }
+    sharerr_lighthouse::log_subscriber(fallback, matches!(format, LogFormat::Json), false)
 }
 
 #[cfg(test)]

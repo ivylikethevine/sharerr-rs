@@ -10,12 +10,12 @@
 //! so a fork that drifts slightly still works.
 
 use serde::Deserialize;
-use sharerr_core::{ExternalIds, MediaSource, MediaSpec};
+use sharerr_core::{ExternalIds, MediaSpec};
 
 use crate::client::ArrClient;
 use crate::error::Result;
 use crate::models::{MediaInfo, non_empty};
-use crate::{Discovered, Tagged, fetch_tagged, join_by_parent};
+use crate::{Discovered, Tagged, Walked, fetch_tagged, join_by_parent};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -124,17 +124,15 @@ fn names_hardcover(metadata_source: &str) -> bool {
         .is_some_and(|host| host.contains("hardcover"))
 }
 
-pub(crate) async fn discover(
-    client: &ArrClient,
-    tag_ids: &[i64],
-) -> Result<Vec<(Discovered, Vec<i64>)>> {
+pub(crate) async fn discover(client: &ArrClient, tag_ids: &[i64]) -> Result<Walked> {
     let authors: Vec<Author> = client.get("author", &()).await?;
-    // Concurrent across authors as well as within one — see `fetch_tagged`.
-    let fetched = fetch_tagged(client, &authors, tag_ids, "readarr authors", fetch_author).await?;
-    if fetched.is_empty() {
-        return Ok(Vec::new());
-    }
-    let hardcover = uses_hardcover(client).await;
+    // Concurrent across authors as well as within one — see `fetch_tagged` —
+    // and with the metadata-source probe, which only the ids read.
+    let (fetched, hardcover) = tokio::join!(
+        fetch_tagged(client, &authors, tag_ids, "readarr authors", fetch_author),
+        uses_hardcover(client),
+    );
+    let fetched = fetched?;
 
     let mut discovered = Vec::new();
     for (author, (books, files)) in fetched {
@@ -153,6 +151,7 @@ pub(crate) async fn discover(
             "book",
         );
 
+        let mut items = Vec::with_capacity(joined.len());
         for (book, file) in joined {
             let isbn = pick_isbn(&book.editions);
             let work_id = non_empty(book.foreign_book_id.clone());
@@ -163,7 +162,7 @@ pub(crate) async fn discover(
             };
 
             let item = Discovered {
-                source: MediaSource::Readarr,
+                source: client.kind(),
                 source_id: author.id,
                 file_id: file.id,
                 spec: MediaSpec::Book {
@@ -185,8 +184,9 @@ pub(crate) async fn discover(
                 media: file.media_info.and_then(MediaInfo::into_meta),
                 scene: None,
             };
-            discovered.push((item, author.tags.clone()));
+            items.push(item);
         }
+        discovered.push((author.tags.clone(), items));
     }
 
     Ok(discovered)

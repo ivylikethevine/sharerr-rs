@@ -32,6 +32,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use axum::Extension;
 use axum::extract::{ConnectInfo, Form, State};
 use axum::http::{Extensions, HeaderMap, StatusCode};
 use axum::middleware::Next;
@@ -378,6 +379,12 @@ pub async fn current_user(state: &WebState, jar: &CookieJar) -> Option<String> {
     state.sessions.touch(&token).await
 }
 
+/// Who [`require_auth`] let in, handed to the handlers behind it: the
+/// session's user, or `None` for a request a trusted forward-auth proxy
+/// vouched for, which has no sharerr password.
+#[derive(Debug, Clone)]
+pub struct SignedIn(pub Option<String>);
+
 /// Gate for every page that is not `/login`, `/setup`, `/assets/*`, `/health`, or
 /// `/ready`.
 ///
@@ -389,10 +396,11 @@ pub async fn current_user(state: &WebState, jar: &CookieJar) -> Option<String> {
 pub async fn require_auth(
     State(state): State<WebState>,
     jar: CookieJar,
-    request: axum::extract::Request,
+    mut request: axum::extract::Request,
     next: Next,
 ) -> Response {
-    if current_user(&state, &jar).await.is_some() {
+    if let Some(username) = current_user(&state, &jar).await {
+        request.extensions_mut().insert(SignedIn(Some(username)));
         return next.run(request).await;
     }
 
@@ -403,6 +411,7 @@ pub async fn require_auth(
     let peer = connection_address(request.extensions());
     if let Some(username) = vouched_user(&server, peer, request.headers()) {
         tracing::debug!(%username, "signed in by the forward-auth proxy");
+        request.extensions_mut().insert(SignedIn(None));
         return next.run(request).await;
     }
 
@@ -590,10 +599,11 @@ pub struct ChangePasswordForm {
 /// permanent ownership of the account.
 pub async fn change_password(
     State(state): State<WebState>,
+    Extension(SignedIn(user)): Extension<SignedIn>,
     jar: CookieJar,
     Form(form): Form<ChangePasswordForm>,
 ) -> Response {
-    let Some(username) = current_user(&state, &jar).await else {
+    let Some(username) = user else {
         // Past the guard without a session: a forward-auth proxy let this
         // request in, and the proxy's user has no sharerr password to check.
         // `/login` is where to get a session that has one.

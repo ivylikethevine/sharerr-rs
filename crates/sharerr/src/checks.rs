@@ -27,7 +27,7 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use sharerr_arr::{ArrClient, Discovered};
 use sharerr_client::{ClientKind, TorrentClient};
-use sharerr_core::config::{TorrentBackend, TorrentClientConfig};
+use sharerr_core::config::{ClientCredential, TorrentBackend, TorrentClientConfig};
 use sharerr_core::paths::{PathResolver, ResolvedPaths};
 use sharerr_core::{Config, MediaSource};
 use sharerr_deluge::DelugeClient;
@@ -527,9 +527,9 @@ pub fn build_torrent_client(
     credential: TorrentCredential,
 ) -> Result<Arc<dyn TorrentClient>, String> {
     Ok(match (backend, credential) {
-        // Unreachable in practice: qBittorrent's `fallback_credential` is `None`, so
-        // nothing ever resolves a `TorrentCredential::Password` for it. Reported
-        // rather than matched away, in case that ever changes.
+        // Unreachable through `resolve_torrent_credential`, which resolves
+        // qBittorrent's `ClientCredential::ApiKey` only to an API key. Reported
+        // rather than matched away, since a caller may build any credential.
         (TorrentBackend::Qbittorrent, TorrentCredential::Password(_)) => {
             return Err(
                 "qBittorrent no longer authenticates with a username and password — set an \
@@ -580,11 +580,8 @@ pub fn build_torrent_client(
     })
 }
 
-/// How sharerr proves itself to the torrent client.
-///
-/// Kept as one value rather than two optional arguments so that "which credential
-/// is in play" is decided once, by [`TorrentCredential::choose`], instead of at
-/// every call site — see [`resolve_torrent_credential`], which is that one place.
+/// How sharerr proves itself to the torrent client: the value read from the
+/// vault under the client's [`ClientCredential`], of the same kind.
 #[derive(Debug)]
 pub enum TorrentCredential {
     Password(SecretString),
@@ -593,17 +590,6 @@ pub enum TorrentCredential {
 }
 
 impl TorrentCredential {
-    /// Pick the credential to use, preferring an API key when one is stored.
-    ///
-    /// The key wins because storing one is a deliberate act: an operator who
-    /// generated a key and saved it expects it to be what authenticates, even
-    /// though the password they set up first is still sitting in the vault.
-    pub fn choose(api_key: Option<SecretString>, password: Option<SecretString>) -> Option<Self> {
-        api_key
-            .map(Self::ApiKey)
-            .or_else(|| password.map(Self::Password))
-    }
-
     /// The word to use for this credential in a message aimed at an operator.
     pub fn noun(&self) -> &'static str {
         match self {
@@ -613,30 +599,36 @@ impl TorrentCredential {
     }
 }
 
-/// Read whichever of `client`'s vault keys are configured and resolve them to a
-/// credential, via `secret` — the one place this decision is made.
+/// Read `client`'s vault key via `secret` and resolve it to a credential of
+/// its kind; `None` when nothing is stored under it.
 ///
 /// `sync::build_client`, `web::probe::torrent_client_badge`,
 /// `web::topology::client_node` and `commands::doctor::check_client` all route
-/// through here rather than each reading both keys and calling
-/// [`TorrentCredential::choose`] themselves — four places that would
-/// otherwise drift on what "resolve the configured credential" means. `secret`
-/// stays generic over the error type each caller already reports failures as
+/// through here. `secret` returns the error each caller reports failures as
 /// (an owned `String` describing what went wrong), rather than forcing every
 /// caller through one concrete vault or reporting type.
 pub fn resolve_torrent_credential(
     client: &TorrentClientConfig<'_>,
     secret: &impl Fn(&'static str) -> Result<Option<SecretString>, String>,
 ) -> Result<Option<TorrentCredential>, String> {
-    let api_key = match client.primary_credential {
-        Some(key) => secret(key)?,
-        None => None,
-    };
-    let password = match client.fallback_credential {
-        Some(key) => secret(key)?,
-        None => None,
-    };
-    Ok(TorrentCredential::choose(api_key, password))
+    let stored = secret(client.credential.vault_key())?;
+    Ok(stored.map(|value| match client.credential {
+        ClientCredential::ApiKey(_) => TorrentCredential::ApiKey(value),
+        ClientCredential::Password(_) => TorrentCredential::Password(value),
+    }))
+}
+
+/// Check `backend` as `config` configures it, with the credential `secret`
+/// reads: the probe Settings' "Test connection", Diagnostics and Topology all
+/// run.
+pub async fn probe_torrent_client(
+    config: &Config,
+    backend: TorrentBackend,
+    secret: &impl Fn(&'static str) -> Result<Option<SecretString>, String>,
+) -> ClientOutcome {
+    let client = config.torrent_client_for(backend);
+    let credential = resolve_torrent_credential(&client, secret);
+    check_client(backend, client.url, client.login, credential).await
 }
 
 /// Read the configured torrent client's version, which proves both that it

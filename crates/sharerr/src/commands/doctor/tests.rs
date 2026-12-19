@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::result_large_err)]
 
-use sharerr_core::config::{LibraryKind, TorrentBackend};
+use sharerr_core::config::{ClientCredential, LibraryKind, TorrentBackend};
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -17,16 +17,14 @@ use crate::test_support::vault_in;
 
 // ----------------------------------------------------------------- helpers
 
-/// A torrent-client config with just the vault keys under test — the URL
+/// A torrent-client config with just the vault key under test — the URL
 /// and the rest are defaults `check_torrent_credential` never reads.
 fn client(
-    primary_credential: Option<&'static str>,
-    fallback_credential: Option<&'static str>,
+    credential: sharerr_core::config::ClientCredential,
 ) -> sharerr_core::config::TorrentClientConfig<'static> {
     static CONFIG: std::sync::LazyLock<Config> = std::sync::LazyLock::new(Config::default);
     let mut client = CONFIG.torrent_client();
-    client.primary_credential = primary_credential;
-    client.fallback_credential = fallback_credential;
+    client.credential = credential;
     client
 }
 
@@ -329,7 +327,7 @@ fn credential_reports_a_missing_key_and_a_closed_vault_each_exactly_once() {
 // ------------------------------------------------- check_torrent_credential
 
 #[test]
-fn an_api_key_takes_precedence_over_a_configured_password() {
+fn a_stored_api_key_resolves_to_an_api_key() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = vault_in(&dir);
     vault
@@ -339,7 +337,7 @@ fn an_api_key_takes_precedence_over_a_configured_password() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(Some("qbittorrent.api_key"), Some("qbittorrent.password")),
+        &client(ClientCredential::ApiKey("qbittorrent.api_key")),
         &mut report,
     );
 
@@ -352,7 +350,7 @@ fn an_api_key_takes_precedence_over_a_configured_password() {
 }
 
 #[test]
-fn a_missing_api_key_falls_back_to_a_present_password() {
+fn a_stored_password_resolves_to_a_password() {
     let dir = tempfile::tempdir().unwrap();
     let mut vault = vault_in(&dir);
     vault
@@ -362,7 +360,7 @@ fn a_missing_api_key_falls_back_to_a_present_password() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(None, Some("transmission.password")),
+        &client(ClientCredential::Password("transmission.password")),
         &mut report,
     );
 
@@ -374,14 +372,14 @@ fn a_missing_api_key_falls_back_to_a_present_password() {
 }
 
 #[test]
-fn neither_credential_present_is_reported_as_the_password_missing() {
+fn a_missing_password_is_reported_missing() {
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_in(&dir);
     let mut report = Report::default();
 
     let credential = check_torrent_credential(
         &vault,
-        &client(None, Some("transmission.password")),
+        &client(ClientCredential::Password("transmission.password")),
         &mut report,
     );
 
@@ -390,14 +388,14 @@ fn neither_credential_present_is_reported_as_the_password_missing() {
 }
 
 #[test]
-fn a_backend_with_only_an_api_key_concept_reports_that_key_missing() {
+fn a_missing_api_key_is_reported_missing() {
     let dir = tempfile::tempdir().unwrap();
     let vault = vault_in(&dir);
     let mut report = Report::default();
 
     let credential = check_torrent_credential(
         &vault,
-        &client(Some("qbittorrent.api_key"), None),
+        &client(ClientCredential::ApiKey("qbittorrent.api_key")),
         &mut report,
     );
 
@@ -594,9 +592,25 @@ async fn check_database_opens_a_fresh_store_and_counts_its_items() {
     };
     let mut report = Report::default();
 
-    check_database(&config, &mut report).await;
+    check_database(&config, None, &mut report).await;
 
     assert_eq!(report.failures, 0);
+}
+
+/// A running instance's report reads the store it serves rather than
+/// opening a second pool, and says so when that store would not open.
+#[tokio::test]
+async fn check_database_reads_the_served_store() {
+    let config = Config::default();
+
+    let mut report = Report::default();
+    let store = Store::open_in_memory().await.unwrap();
+    check_database(&config, Some(Ok(store)), &mut report).await;
+    assert_eq!(report.failures, 0);
+
+    let mut report = Report::default();
+    check_database(&config, Some(Err("disk full".to_owned())), &mut report).await;
+    assert_eq!(report.failures, 1);
 }
 
 // ---------------------------------------------------------------- check_arr
@@ -1542,7 +1556,7 @@ async fn check_database_fails_when_the_database_path_cannot_be_opened() {
     };
     let mut report = Report::default();
 
-    check_database(&config, &mut report).await;
+    check_database(&config, None, &mut report).await;
 
     assert_eq!(report.failures, 1);
 }

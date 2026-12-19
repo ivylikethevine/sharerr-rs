@@ -3,43 +3,47 @@
    Node stage in the Dockerfile or a CDN fetch — and the container is expected to
    run on a network with no egress at all. */
 
+/* Each color is `light-dark(light, dark)`: the system preference picks one
+   through `color-scheme`, which the toggle (assets/theme.js) pins by setting
+   `data-theme` on <html>. A browser before May 2024 has no `light-dark()`,
+   and the colors that use it fall back to the browser's defaults. */
 :root {
   color-scheme: light dark;
-  --bg: #f6f7f9;
-  --panel: #ffffff;
-  --panel-2: #fbfbfd;
-  --ink: #1b1c1f;
-  --muted: #5d616b;
-  /* Darkened from #8b8f99 to clear WCAG AA (4.5:1) as *text*: it labels the
-     tag/value rows inside a topology node, where it sat at 3.0-3.2:1 against
-     the box fills. Also the input hover border, which only needs 3:1 as a UI
-     component and is simply a little firmer now. */
-  --faint: #676a71;
-  --line: #e1e4ea;
-  --line-strong: #cbd0d9;
-  --accent: #2f6f4f;
-  --accent-hover: #275c41;
-  --accent-ink: #ffffff;
-  --accent-wash: #2f6f4f14;
-  --ok-bg: #e7f4ec;
-  --ok-ink: #1d5537;
-  --warn-bg: #fdf3e2;
-  --warn-ink: #7a5312;
-  --error-bg: #fbeaea;
-  --error-ink: #8c2b2b;
+  --bg: light-dark(#f6f7f9, #131417);
+  --panel: light-dark(#ffffff, #1c1e22);
+  --panel-2: light-dark(#fbfbfd, #202226);
+  --ink: light-dark(#1b1c1f, #e8e9ec);
+  --muted: light-dark(#5d616b, #a0a4ae);
+  /* Darkened from #8b8f99, and lightened in dark, to clear WCAG AA (4.5:1) as
+     *text*: it labels the tag/value rows inside a topology node, where it sat
+     at 3.0-3.5:1 against the box fills. Also the input hover border, which
+     only needs 3:1 as a UI component and is simply a little firmer now. */
+  --faint: light-dark(#676a71, #858a96);
+  --line: light-dark(#e1e4ea, #303339);
+  --line-strong: light-dark(#cbd0d9, #43474f);
+  --accent: light-dark(#2f6f4f, #4c9a72);
+  --accent-hover: light-dark(#275c41, #5cae83);
+  --accent-ink: light-dark(#ffffff, #0e1512);
+  --accent-wash: light-dark(#2f6f4f14, #4c9a721c);
+  --ok-bg: light-dark(#e7f4ec, #16302322);
+  --ok-ink: light-dark(#1d5537, #7fcda3);
+  --warn-bg: light-dark(#fdf3e2, #3a2f1a44);
+  --warn-ink: light-dark(#7a5312, #e2b96b);
+  --error-bg: light-dark(#fbeaea, #3a1e1e55);
+  --error-ink: light-dark(#8c2b2b, #e79595);
   /* The topology diagram's category and per-peer palette — kept apart from
      the ok/warn/error tokens above so a node's health color and its
      category/identity color never compete for the same hue. */
-  --topo-arr: #3d6fb4;
-  --topo-library: #7d5aa8;
-  --topo-client: #b06a2c;
-  --topo-peer-1: #2f8f8f;
-  --topo-peer-2: #c0498a;
-  --topo-peer-3: #5b5fc7;
-  --topo-peer-4: #8a6440;
-  --topo-peer-5: #3d92c9;
-  --topo-peer-6: #9c5fc0;
-  --shadow-sm: 0 1px 2px rgba(20, 21, 26, 0.04);
+  --topo-arr: light-dark(#3d6fb4, #6f9fdb);
+  --topo-library: light-dark(#7d5aa8, #ab8bd6);
+  --topo-client: light-dark(#b06a2c, #d99a5c);
+  --topo-peer-1: light-dark(#2f8f8f, #5fc4c4);
+  --topo-peer-2: light-dark(#c0498a, #e07fb3);
+  --topo-peer-3: light-dark(#5b5fc7, #9092e0);
+  --topo-peer-4: light-dark(#8a6440, #c7a074);
+  --topo-peer-5: light-dark(#3d92c9, #74bfe8);
+  --topo-peer-6: light-dark(#9c5fc0, #c98fe0);
+  --shadow-sm: 0 1px 2px light-dark(rgba(20, 21, 26, 0.04), rgba(0, 0, 0, 0.18));
   --radius: 10px;
   --radius-sm: 7px;
   --ease: 150ms cubic-bezier(0.2, 0, 0, 1);
@@ -98,79 +102,7 @@
   --text-2xl: 1.625rem;   /* 26px — h1 */
 }
 
-/* Dark follows the system preference unless the toggle has pinned `light`;
-   the forced-dark copy of these tokens sits right after this block. */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    --bg: #131417;
-    --panel: #1c1e22;
-    --panel-2: #202226;
-    --ink: #e8e9ec;
-    --muted: #a0a4ae;
-    /* Lightened for the same reason as its light-mode counterpart -- 3.5:1
-       against a node box fill, against the 4.5:1 that text needs. */
-    --faint: #858a96;
-    --line: #303339;
-    --line-strong: #43474f;
-    --accent: #4c9a72;
-    --accent-hover: #5cae83;
-    --accent-ink: #0e1512;
-    --accent-wash: #4c9a721c;
-    --ok-bg: #16302322;
-    --ok-ink: #7fcda3;
-    --warn-bg: #3a2f1a44;
-    --warn-ink: #e2b96b;
-    --error-bg: #3a1e1e55;
-    --error-ink: #e79595;
-    --topo-arr: #6f9fdb;
-    --topo-library: #ab8bd6;
-    --topo-client: #d99a5c;
-    --topo-peer-1: #5fc4c4;
-    --topo-peer-2: #e07fb3;
-    --topo-peer-3: #9092e0;
-    --topo-peer-4: #c7a074;
-    --topo-peer-5: #74bfe8;
-    --topo-peer-6: #c98fe0;
-    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.18);
-  }
-}
-
-/* The forced-dark block: the same tokens as the media block above, applied
-   when the toggle (assets/theme.js) has pinned `data-theme="dark"` on <html>
-   regardless of the system preference. Change a token in both blocks. */
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --bg: #131417;
-  --panel: #1c1e22;
-  --panel-2: #202226;
-  --ink: #e8e9ec;
-  --muted: #a0a4ae;
-  /* Lightened for the same reason as its light-mode counterpart -- 3.5:1
-     against a node box fill, against the 4.5:1 that text needs. */
-  --faint: #858a96;
-  --line: #303339;
-  --line-strong: #43474f;
-  --accent: #4c9a72;
-  --accent-hover: #5cae83;
-  --accent-ink: #0e1512;
-  --accent-wash: #4c9a721c;
-  --ok-bg: #16302322;
-  --ok-ink: #7fcda3;
-  --warn-bg: #3a2f1a44;
-  --warn-ink: #e2b96b;
-  --error-bg: #3a1e1e55;
-  --error-ink: #e79595;
-  --topo-arr: #6f9fdb;
-  --topo-library: #ab8bd6;
-  --topo-client: #d99a5c;
-  --topo-peer-1: #5fc4c4;
-  --topo-peer-2: #e07fb3;
-  --topo-peer-3: #9092e0;
-  --topo-peer-4: #c7a074;
-  --topo-peer-5: #74bfe8;
-  --topo-peer-6: #c98fe0;
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.18);
-}
+:root[data-theme="dark"] { color-scheme: dark; }
 :root[data-theme="light"] { color-scheme: light; }
 
 * { box-sizing: border-box; }

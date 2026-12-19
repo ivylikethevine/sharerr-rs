@@ -481,19 +481,24 @@ fn build_torrent_client_builds_a_qbit_client_from_a_valid_api_key() {
 }
 
 #[test]
-fn torrent_credential_prefers_an_api_key_over_a_password() {
-    let key = SecretString::from(API_KEY);
-    let password = SecretString::from("hunter2");
+fn a_credential_resolves_to_its_own_kind_and_names_it() {
+    let config = Config::default();
+    let qbit = config.torrent_client_for(TorrentBackend::Qbittorrent);
+    let stored = |_: &'static str| Ok(Some(SecretString::from(API_KEY)));
 
-    let chosen = TorrentCredential::choose(Some(key), Some(password.clone())).unwrap();
+    let chosen = resolve_torrent_credential(&qbit, &stored).unwrap().unwrap();
     assert!(matches!(chosen, TorrentCredential::ApiKey(_)));
     assert_eq!(chosen.noun(), "API key");
 
-    let chosen = TorrentCredential::choose(None, Some(password)).unwrap();
+    let transmission = config.torrent_client_for(TorrentBackend::Transmission);
+    let chosen = resolve_torrent_credential(&transmission, &stored)
+        .unwrap()
+        .unwrap();
     assert!(matches!(chosen, TorrentCredential::Password(_)));
     assert_eq!(chosen.noun(), "username or password");
 
-    assert!(TorrentCredential::choose(None, None).is_none());
+    let empty = |_: &'static str| Ok(None);
+    assert!(resolve_torrent_credential(&qbit, &empty).unwrap().is_none());
 }
 
 #[tokio::test]

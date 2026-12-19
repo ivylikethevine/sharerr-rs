@@ -45,16 +45,9 @@ enum LogFormat {
     Json,
 }
 
-/// What `tracing_subscriber::fmt::init()` builds, with the shape chosen;
-/// built apart from installing it so both shapes can be exercised in a test.
+/// `info` unless `RUST_LOG` says otherwise, in the shape chosen.
 fn log_subscriber(format: LogFormat) -> Box<dyn tracing::Subscriber + Send + Sync> {
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    match format {
-        LogFormat::Text => Box::new(builder.finish()),
-        LogFormat::Json => Box::new(builder.json().finish()),
-    }
+    sharerr_lighthouse::log_subscriber("info", matches!(format, LogFormat::Json), true)
 }
 
 #[tokio::main]

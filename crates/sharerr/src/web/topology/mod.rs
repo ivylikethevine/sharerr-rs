@@ -185,14 +185,39 @@ async fn gather(state: &WebState) -> TopologyPage {
     // configured service turned this into the slowest page in the UI.
     let secret = super::diagnostics::secret_reader(state.serve.open_vault().await);
 
-    // Shared with `web::diagnostics::gather` — see `checks::snapshot`'s docs
-    // for why the arr probes, library scan, and path check live there instead
-    // of being duplicated per page.
-    let checks::Snapshot {
-        sources: probed,
-        libraries,
-        paths,
-    } = checks::snapshot(&config, &secret).await;
+    // The store is read once for the whole page: the client check needs every
+    // seeding item and the swarm table needs a title per live info hash, and
+    // both come out of the same `all_items` rather than a query per swarm.
+    let items = stored_items(state).await;
+    let titles: HashMap<&str, &str> = items
+        .iter()
+        .filter_map(|item| {
+            item.info_hash
+                .as_deref()
+                .map(|hash| (hash, item.spec.title()))
+        })
+        .collect();
+
+    // Four independent probes — the sources (shared with
+    // `web::diagnostics::gather`; see `checks::snapshot`'s docs), the live
+    // client, the two reachability dials, the friends list — run together
+    // rather than one after another.
+    let (
+        checks::Snapshot {
+            sources: probed,
+            libraries,
+            paths,
+        },
+        (instance_lines, instance_status),
+        (client_label, client_lines, client_status, client_check),
+        friends,
+    ) = tokio::join!(
+        checks::snapshot(&config, &secret),
+        instance_lines(&config, state),
+        client_node(&config, state, &secret, &items),
+        friend_nodes(state),
+    );
+    let swarms = swarm_rows(state, &titles);
 
     let mut sources: Vec<SourceNode> = probed
         .iter()
@@ -235,34 +260,6 @@ async fn gather(state: &WebState) -> TopologyPage {
     } else {
         format!("{} resolve", paths.checked)
     };
-
-    // The store is read once for the whole page: the client check needs every
-    // seeding item and the swarm table needs a title per live info hash, and
-    // both come out of the same `all_items` rather than a query per swarm.
-    let items = stored_items(state).await;
-    let titles: HashMap<&str, &str> = items
-        .iter()
-        .filter_map(|item| {
-            item.info_hash
-                .as_deref()
-                .map(|hash| (hash, item.spec.title()))
-        })
-        .collect();
-
-    // Four independent probes — the live client, the two reachability dials,
-    // the friends list, the swarm snapshot — run together rather than one
-    // after another.
-    let (
-        (instance_lines, instance_status),
-        (client_label, client_lines, client_status, client_check),
-        friends,
-        swarms,
-    ) = tokio::join!(
-        instance_lines(&config, state),
-        client_node(&config, state, &secret, &items),
-        friend_nodes(state),
-        swarm_rows(state, &titles),
-    );
 
     let Layout {
         nodes,
@@ -397,9 +394,9 @@ fn expected_seeding(items: &[SharedItem]) -> Vec<(String, String)> {
 ///
 /// `titles` is info hash to title for every stored item that has one, built
 /// once by [`gather`] from the same read the client check uses.
-async fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<SwarmRow> {
+fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<SwarmRow> {
     let mut rows = Vec::new();
-    for swarm in state.serve.swarms().snapshots().await {
+    for swarm in state.serve.swarms().snapshots() {
         let hex_hash = hex::encode(swarm.info_hash);
         let title = match titles.get(hex_hash.as_str()) {
             Some(title) => (*title).to_owned(),
@@ -425,7 +422,7 @@ async fn swarm_rows(state: &WebState, titles: &HashMap<&str, &str>) -> Vec<Swarm
 /// `report.info` vs `report.fail`) is to only speak up about a poller when it
 /// has something to say, and a row that is simply absent says nothing.
 async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, NodeStatus) {
-    let swarm = state.serve.swarms().stats().await;
+    let swarm = state.serve.swarms().stats();
     let gluetun_error =
         super::settings::gluetun_last_error(&state.serve, GluetunTarget::Tracker).await;
 
@@ -495,9 +492,8 @@ async fn instance_lines(config: &Config, state: &WebState) -> (Vec<NodeLine>, No
     (lines, status)
 }
 
-/// The configured torrent client, live-checked the same way Settings' "Test
-/// connection" button does — see `crate::web::probe::torrent_client_badge`,
-/// whose credential resolution this mirrors.
+/// The configured torrent client, live-checked by `checks::probe_torrent_client`,
+/// as Settings' "Test connection" button is.
 async fn client_node(
     config: &Config,
     state: &WebState,
@@ -505,14 +501,10 @@ async fn client_node(
     items: &[SharedItem],
 ) -> (String, Vec<NodeLine>, NodeStatus, Option<ClientCheck>) {
     let backend = config.torrent_backend;
-    let client = config.torrent_client_for(backend);
-
-    let credential = checks::resolve_torrent_credential(&client, secret);
-
-    let outcome = checks::check_client(backend, client.url, client.login, credential).await;
+    let outcome = checks::probe_torrent_client(config, backend, secret).await;
     let label = backend.display_name().to_owned();
 
-    let mut lines = vec![address_line("url", client.url.to_string())];
+    let mut lines = vec![address_line("url", config.torrent_client().url.to_string())];
     // The address the client is *advertised* on — what friends' clients
     // actually dial, and the thing this page is about. Only present on the
     // split-VPN deployment, where it differs from the URL sharerr uses.
@@ -720,21 +712,12 @@ async fn friend_nodes(state: &WebState) -> Vec<FriendNode> {
         return Vec::new();
     };
 
-    // Every active friend's endpoint history in one round trip rather than
-    // one per friend.
-    let peer_ids: Vec<i64> = active.iter().map(|peer| peer.id).collect();
-    let endpoints_by_peer = store
-        .peer_endpoints_for(&peer_ids)
-        .await
-        .unwrap_or_default();
+    let endpoints = crate::web::peers::FriendEndpoints::load(&store, &active).await;
 
     active
-        .into_iter()
+        .iter()
         .enumerate()
-        .map(|(i, peer)| {
-            let endpoints = endpoints_by_peer.get(&peer.id).cloned().unwrap_or_default();
-            friend_node(&peer.label, &endpoints, peer_color(i))
-        })
+        .map(|(i, peer)| friend_node(&peer.label, endpoints.of(peer.id), peer_color(i)))
         .collect()
 }
 

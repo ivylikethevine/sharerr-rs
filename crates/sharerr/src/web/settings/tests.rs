@@ -579,20 +579,6 @@ async fn save_general_rejects_a_blank_tag() {
 }
 
 #[tokio::test]
-async fn generate_secret_rejects_a_field_that_is_not_a_known_secret() {
-    let (_dir, serve) = crate::state::fixtures::unconfigured();
-    let state = web_state(serve);
-
-    let response = generate_secret(
-        State(state),
-        axum::extract::Path("not-a-real-field".to_owned()),
-    )
-    .await;
-
-    assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
-}
-
-#[tokio::test]
 async fn the_settings_page_renders_for_a_fresh_unconfigured_instance() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let state = web_state(serve);
@@ -609,8 +595,8 @@ async fn build_page_reports_no_secrets_set_and_no_config_error_for_a_fresh_insta
     let rendered = build_page(&web_state(serve), None, None).await;
 
     assert!(rendered.config_error.is_none());
-    assert!(!rendered.qbit_api_key_set);
-    assert!(!rendered.tracker_token_set);
+    assert!(!rendered.qbit.api_key_set);
+    assert!(!rendered.tracker.token_set);
     // A spare blank row is always appended, even with none configured.
     assert_eq!(rendered.libraries.len(), 1);
     assert_eq!(rendered.path_map.len(), 1);
@@ -1088,8 +1074,7 @@ fn generate_secret_rejects_when_the_vault_will_not_open() {
 
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            let response =
-                generate_secret(State(state), axum::extract::Path("tracker".to_owned())).await;
+            let response = generate_secret(State(state)).await;
 
             assert_eq!(response.status(), axum::http::StatusCode::BAD_REQUEST);
         });
@@ -1664,7 +1649,7 @@ async fn secrets_present_is_empty_with_no_vault_configured() {
     let (_dir, serve) = crate::state::fixtures::unconfigured();
     let config = serve.config().await;
 
-    assert!(secrets_present(&config).await.is_empty());
+    assert!(secrets_present(config.vault_path()).await.is_empty());
 }
 
 #[test]
@@ -1868,11 +1853,7 @@ fn tracker_form(token: &str, clear: bool) -> TrackerForm {
 #[test]
 fn generate_secret_mints_a_tracker_token_and_stores_it() {
     with_open_vault(|state, _| async move {
-        let response = generate_secret(
-            State(state.clone()),
-            axum::extract::Path("tracker".to_owned()),
-        )
-        .await;
+        let response = generate_secret(State(state.clone())).await;
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let minted = stored(&state, secret_keys::TRACKER_TOKEN)
             .await

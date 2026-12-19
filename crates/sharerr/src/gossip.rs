@@ -29,19 +29,19 @@ use std::time::Duration;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::SigningKey;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use sharerr_client::error_chain;
 use sharerr_core::config::secret_keys;
-use sharerr_core::endpoint::{MAX_FUTURE_SKEW_SECS, now_epoch};
-// `RecordEndpoint`, `EndpointRecord`, `verify`, and `signable_bytes` are
-// `sharerr_lighthouse`'s, re-exported rather than redeclared — the
+use sharerr_core::endpoint::{join_path_str, now_epoch};
+// `RecordEndpoint`, `EndpointRecord` and `verify` are `sharerr_lighthouse`'s,
+// re-exported rather than redeclared, as are signing and admission — the
 // lighthouse relays the identical wire format gossip uses, per the design
 // brief, and `sharerr` already depends on `sharerr-lighthouse`, so nothing
 // stops the two sharing one definition. A record signed for gossip must
 // verify unchanged against a lighthouse, and vice versa.
-pub use sharerr_lighthouse::{EndpointRecord, RecordEndpoint, signable_bytes, verify};
+pub use sharerr_lighthouse::{EndpointRecord, RecordEndpoint, verify};
 use sharerr_store::{EndpointKind, ObservedVia, Store};
 
 use crate::state::ServeState;
@@ -105,16 +105,8 @@ impl Identity {
         endpoints: Vec<RecordEndpoint>,
         signed_at: i64,
     ) -> Result<EndpointRecord, String> {
-        let pubkey = self.pubkey_hex();
-        let bytes = signable_bytes(&pubkey, &endpoints, signed_at)
-            .map_err(|err| format!("serialising the record: {err}"))?;
-        let signature = hex::encode(self.signing.sign(&bytes).to_bytes());
-        Ok(EndpointRecord {
-            pubkey,
-            endpoints,
-            signed_at,
-            signature,
-        })
+        sharerr_lighthouse::sign(&self.signing, endpoints, signed_at)
+            .map_err(|err| format!("serialising the record: {err}"))
     }
 }
 
@@ -212,19 +204,10 @@ pub async fn ingest(
         .collect();
 
     for record in records.into_iter().take(MAX_RECORDS) {
-        if let Err(reason) = verify(&record) {
+        // A `signed_at` further ahead than clock skew explains counts as a bad
+        // signature does: see `sharerr_lighthouse::admit`.
+        if let Err(reason) = sharerr_lighthouse::admit(&record, now) {
             tracing::debug!(reason, "rejected a gossip record");
-            summary.invalid += 1;
-            continue;
-        }
-        // A `signed_at` further in the future than clock skew explains is
-        // treated the same as a bad signature: shape freshness is decided
-        // purely by comparing `signed_at` values below, so an unclamped
-        // future one would lock the subject's slot — every genuine update
-        // reads as `stale` — until this host's clock catches up to it, which
-        // for a wildly wrong sender clock is never.
-        if record.signed_at > now.saturating_add(MAX_FUTURE_SKEW_SECS) {
-            tracing::debug!("rejected a gossip record signed too far in the future");
             summary.invalid += 1;
             continue;
         }
@@ -479,19 +462,24 @@ pub async fn exchange_loop(state: Arc<ServeState>) {
 
 async fn run_exchange(state: &Arc<ServeState>, http: &reqwest::Client) -> Result<(), String> {
     let store = state.store().await?;
-    let peers = store.list_peers().await.map_err(|e| e.to_string())?;
+    let peers = store.active_peers().await.map_err(|e| e.to_string())?;
 
-    let any_outbound = peers
-        .iter()
-        .any(|p| !p.is_revoked() && p.gossip_url.is_some());
-    if !any_outbound {
+    if !peers.iter().any(|p| p.gossip_url.is_some()) {
         return Ok(());
     }
 
-    // What we will ask about: every identity we already know. Naming them is
-    // what keeps the exchange inside existing relationships.
-    let known: Vec<&str> = peers.iter().filter_map(|p| p.pubkey.as_deref()).collect();
-    let own = self_record(state).await;
+    // What we will ask about: every active friend's identity we already know.
+    // Naming them is what keeps the exchange inside existing relationships,
+    // and a revoked friend's addresses are of no use. Built once, as is the
+    // push, since every friend is sent the same.
+    let known = peers
+        .iter()
+        .filter_map(|p| p.pubkey.as_deref())
+        .collect::<Vec<_>>()
+        .join(",");
+    let push = self_record(state)
+        .await
+        .map(|own| RecordBatch { records: vec![own] });
 
     // Opened fresh every exchange, unlike `http` above: a peer's outbound key
     // can rotate between ticks (a re-friending, a revoke-and-reissue), and a
@@ -504,8 +492,8 @@ async fn run_exchange(state: &Arc<ServeState>, http: &reqwest::Client) -> Result
     // and each exchange can sit on the 15s timeout above. In series, one friend
     // behind a dead tunnel delayed every friend after them — with five friends
     // and two unreachable, a single pass burned 30s of wall time doing nothing.
-    let (store, own, known) = (&store, own.as_ref(), &known);
-    let exchanges = peers.iter().filter(|p| !p.is_revoked()).filter_map(|peer| {
+    let (store, push, known) = (&store, push.as_ref(), known.as_str());
+    let exchanges = peers.iter().filter_map(|peer| {
         let url = peer.gossip_url.as_deref()?;
         let Ok(Some(key)) = vault.get(&secret_keys::peer_gossip_key(peer.id)) else {
             tracing::debug!(peer = %peer.label, "no outbound key stored — skipping gossip");
@@ -514,7 +502,7 @@ async fn run_exchange(state: &Arc<ServeState>, http: &reqwest::Client) -> Result
 
         Some(async move {
             if let Err(reason) =
-                exchange_with(http, store, peer.id, url, key.expose_secret(), own, known).await
+                exchange_with(http, store, peer.id, url, key.expose_secret(), push, known).await
             {
                 tracing::debug!(peer = %peer.label, reason, "gossip exchange failed");
             }
@@ -525,18 +513,19 @@ async fn run_exchange(state: &Arc<ServeState>, http: &reqwest::Client) -> Result
     Ok(())
 }
 
-/// One push-then-pull against one friend's sharerr.
+/// One push-then-pull against one friend's sharerr: `push` is this
+/// instance's own record when it has one, `known` the comma-joined pubkeys
+/// asked about.
 async fn exchange_with(
     http: &reqwest::Client,
     store: &Store,
     peer_id: i64,
     base: &str,
     key: &str,
-    own: Option<&EndpointRecord>,
-    known: &[&str],
+    push: Option<&RecordBatch>,
+    known: &str,
 ) -> Result<(), String> {
-    let base = base.trim_end_matches('/');
-    let endpoint = format!("{base}/api/gossip/endpoints");
+    let endpoint = join_path_str(base, "/api/gossip/endpoints");
 
     // The key and the peer list ride as real query parameters rather than being
     // formatted into the URL: reqwest escapes them, and a key containing a `&`
@@ -545,13 +534,10 @@ async fn exchange_with(
     // `error_chain` rather than `{e}` on the sends — reqwest's own Display stops
     // at "error sending request for url (…)" and drops the cause, which is the
     // "Connection refused" an operator actually needs.
-    if let Some(own) = own {
-        let batch = RecordBatch {
-            records: vec![own.clone()],
-        };
+    if let Some(batch) = push {
         http.post(&endpoint)
             .query(&[("apikey", key)])
-            .json(&batch)
+            .json(batch)
             .send()
             .await
             .map_err(|e| format!("push: {}", error_chain(&e)))?;
@@ -559,7 +545,7 @@ async fn exchange_with(
 
     let response = http
         .get(&endpoint)
-        .query(&[("apikey", key), ("peers", &known.join(","))])
+        .query(&[("apikey", key), ("peers", known)])
         .send()
         .await
         .map_err(|e| format!("pull: {}", error_chain(&e)))?;

@@ -107,10 +107,7 @@ crate::config_paths! {
 /// consumer asks the same question, and a sixth app should mean editing one
 /// function. `None` for the directory source, which has no URL.
 pub fn url_for(source: crate::MediaSource) -> Option<&'static str> {
-    super::ARR_WIRING
-        .iter()
-        .find(|(s, ..)| *s == source)
-        .map(|(_, url, _)| *url)
+    super::arr_wiring(source).map(|wiring| wiring.url)
 }
 
 /// The `SHARERR_*` variable that overrides a dotted config path — the inverse

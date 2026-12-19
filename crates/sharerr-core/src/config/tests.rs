@@ -108,10 +108,7 @@ fn every_writable_path_resolves_to_a_real_config_field() {
     }
 }
 
-/// `Config::service` keeps its own match rather than joining
-/// `ARR_WIRING` — it returns a field reference, which a `(source, &str,
-/// &str)` row cannot express — so nothing but this test would catch a
-/// sixth app added to the table and forgotten in that match.
+/// Each `ARR_WIRING` row reads its own app's section, not a neighbour's.
 #[test]
 fn service_resolves_every_source_arr_wiring_lists() {
     let populated = |url: &str| {
@@ -128,11 +125,11 @@ fn service_resolves_every_source_arr_wiring_lists() {
         ..Config::default()
     };
 
-    for (source, ..) in ARR_WIRING {
-        assert!(
-            config.service(*source).is_some(),
-            "{source:?} is in ARR_WIRING but Config::service has no arm for it"
-        );
+    for wiring in ARR_WIRING {
+        let host = config
+            .service(wiring.source)
+            .and_then(|service| service.url.host_str());
+        assert_eq!(host, Some(wiring.source.as_str()), "{:?}", wiring.source);
     }
     assert!(
         config.service(crate::MediaSource::Directory).is_none(),
@@ -240,16 +237,16 @@ fn torrent_client_for_ignores_the_currently_selected_backend() {
     let qbit = config.torrent_client_for(TorrentBackend::Qbittorrent);
     assert_eq!(qbit.url.as_str(), "http://qbit.example:8080/");
     assert_eq!(
-        qbit.primary_credential,
-        Some(secret_keys::QBITTORRENT_API_KEY)
+        qbit.credential,
+        ClientCredential::ApiKey(secret_keys::QBITTORRENT_API_KEY)
     );
 
     let transmission = config.torrent_client_for(TorrentBackend::Transmission);
     assert_eq!(transmission.url.as_str(), "http://trans.example:9091/");
     assert_eq!(transmission.login, Some("sam"));
     assert_eq!(
-        transmission.fallback_credential,
-        Some(secret_keys::TRANSMISSION_PASSWORD)
+        transmission.credential,
+        ClientCredential::Password(secret_keys::TRANSMISSION_PASSWORD)
     );
 
     let rtorrent = config.torrent_client_for(TorrentBackend::Rtorrent);
@@ -257,10 +254,9 @@ fn torrent_client_for_ignores_the_currently_selected_backend() {
     // this is the exact RPC endpoint, not a base to join a path onto.
     assert_eq!(rtorrent.url.as_str(), "http://seedbox.example/RPC2");
     assert_eq!(rtorrent.login, Some("alex"));
-    assert_eq!(rtorrent.primary_credential, None);
     assert_eq!(
-        rtorrent.fallback_credential,
-        Some(secret_keys::RTORRENT_PASSWORD)
+        rtorrent.credential,
+        ClientCredential::Password(secret_keys::RTORRENT_PASSWORD)
     );
     assert!(
         !rtorrent.skip_checking,

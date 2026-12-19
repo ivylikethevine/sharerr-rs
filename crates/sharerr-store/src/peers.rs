@@ -28,8 +28,7 @@ use crate::db::{Result, SeedingSummary, Store, StoreError};
 /// the web form: a stale `<select>` value must be rejected, not silently widened
 /// into an access-control grant. [`Self::parse`] is lenient and decodes stored
 /// rows, where widening is the safer failure — see its docs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PeerScope {
     /// Everything this instance shares.
     #[default]

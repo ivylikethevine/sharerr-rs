@@ -1057,25 +1057,6 @@ async fn open_creates_missing_parent_directories() {
     assert_eq!(reopened.all_items().await.unwrap().len(), 1);
 }
 
-/// `ServeState::store()` and `Syncer::build` each open their own pool
-/// against the same file independently, so on a fresh start they can
-/// both reach `MIGRATOR.run` at once — see `MIGRATE_LOCK`. Without it
-/// this races on sqlx-sqlite's own migration lock being a no-op and the
-/// migrations having no `IF NOT EXISTS`: the loser fails with "already
-/// exists".
-#[tokio::test]
-async fn concurrent_first_opens_against_a_fresh_file_both_succeed() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("sharerr.db");
-
-    let (a, b) = tokio::join!(
-        Store::open(&path, crate::Retention::default()),
-        Store::open(&path, crate::Retention::default())
-    );
-    a.unwrap();
-    b.unwrap();
-}
-
 #[test]
 fn a_name_over_sixty_four_characters_is_refused_with_the_callers_message() {
     let err = validate_name(&"x".repeat(65), "blank", "too long").unwrap_err();

@@ -4,7 +4,6 @@
 //! this module's whole job is turning a method name and parameters into a
 //! request body, and a response body into a decoded [`XmlValue`].
 
-use base64::Engine as _;
 use quick_xml::events::Event;
 use quick_xml::reader::Reader;
 use sharerr_client::{ClientError, Result};
@@ -85,7 +84,7 @@ fn write_param_value(out: &mut String, param: &Param<'_>) {
         }
         Param::Base64(bytes) => {
             out.push_str("<base64>");
-            out.push_str(&base64::engine::general_purpose::STANDARD.encode(bytes));
+            out.push_str(&sharerr_client::base64(bytes));
             out.push_str("</base64>");
         }
     }

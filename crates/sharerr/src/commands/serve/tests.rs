@@ -57,15 +57,50 @@ async fn ready_reports_the_config_error_before_anything_else() {
 #[tokio::test]
 async fn the_gluetun_refresh_nudge_is_private_only() {
     let (_dir, state) = unconfigured();
-    let no_target = Query(GluetunQuery::default());
 
-    let private = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000)));
-    let (status, _) = gluetun_refresh(State(Arc::clone(&state)), private, no_target.clone()).await;
-    assert_eq!(status, StatusCode::OK);
+    let refresh = "/gluetun/refresh";
+    assert_eq!(
+        hook(&state, refresh, Some(PRIVATE), "").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        hook(&state, refresh, Some(PUBLIC), "").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        hook(&state, refresh, None, "").await,
+        StatusCode::FORBIDDEN,
+        "no source address is refused like a public one"
+    );
+}
 
-    let public = ConnectInfo(std::net::SocketAddr::from(([203, 0, 113, 9], 40000)));
-    let (status, _) = gluetun_refresh(State(state), public, no_target).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
+const PRIVATE: [u8; 4] = [127, 0, 0, 1];
+const PUBLIC: [u8; 4] = [203, 0, 113, 9];
+
+/// One POST through the ops router, from `from` when given, as a local
+/// hook's caller sends it; the status it answers.
+async fn hook(
+    state: &Arc<ServeState>,
+    path: &str,
+    from: Option<[u8; 4]>,
+    body: &str,
+) -> StatusCode {
+    use tower::ServiceExt as _;
+
+    let mut request = axum::http::Request::post(path);
+    if let Some(from) = from {
+        request = request.extension(ConnectInfo(SocketAddr::from((from, 40000))));
+    }
+    let request = request
+        .body(axum::body::Body::from(body.to_owned()))
+        .unwrap();
+    let (router, _) = ops_router().split_for_parts();
+    router
+        .with_state(Arc::clone(state))
+        .oneshot(request)
+        .await
+        .unwrap()
+        .status()
 }
 
 /// `?target=client` must nudge the *second* poller, not the first — the
@@ -73,7 +108,6 @@ async fn the_gluetun_refresh_nudge_is_private_only() {
 #[tokio::test]
 async fn a_client_target_nudges_the_client_poller_only() {
     let (_dir, state) = unconfigured();
-    let private = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000)));
 
     let tracker_waiter = {
         let state = Arc::clone(&state);
@@ -96,7 +130,7 @@ async fn a_client_target_nudges_the_client_poller_only() {
     let query = Query(GluetunQuery {
         target: Some("client".to_owned()),
     });
-    gluetun_refresh(State(Arc::clone(&state)), private, query).await;
+    gluetun_refresh(State(Arc::clone(&state)), PrivateCaller, query).await;
 
     tokio::time::timeout(Duration::from_secs(5), client_waiter)
         .await
@@ -115,15 +149,13 @@ async fn a_client_target_nudges_the_client_poller_only() {
 #[tokio::test]
 async fn the_gluetun_down_hook_is_private_only() {
     let (_dir, state) = unconfigured();
-    let no_target = Query(GluetunQuery::default());
 
-    let public = ConnectInfo(std::net::SocketAddr::from(([203, 0, 113, 9], 40000)));
-    let (status, _) = gluetun_down(State(Arc::clone(&state)), public, no_target.clone()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-
-    let private = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000)));
-    let (status, _) = gluetun_down(State(state), private, no_target).await;
-    assert_eq!(status, StatusCode::OK);
+    let down = "/gluetun/down";
+    assert_eq!(
+        hook(&state, down, Some(PUBLIC), "").await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(hook(&state, down, Some(PRIVATE), "").await, StatusCode::OK);
 }
 
 /// The whole point of `/gluetun/down`: a port gluetun says is dead must not
@@ -139,10 +171,9 @@ async fn the_gluetun_down_hook_forgets_the_dynamic_observation() {
         "setup: must have observed something"
     );
 
-    let private = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000)));
     gluetun_down(
         State(Arc::clone(&state)),
-        private,
+        PrivateCaller,
         Query(GluetunQuery::default()),
     )
     .await;
@@ -168,11 +199,10 @@ async fn a_client_target_only_forgets_the_client_endpoint() {
         .endpoint_for(GluetunTarget::Client)
         .observe("http://10.0.0.6:51414".parse().unwrap());
 
-    let private = ConnectInfo(std::net::SocketAddr::from(([127, 0, 0, 1], 40000)));
     let query = Query(GluetunQuery {
         target: Some("client".to_owned()),
     });
-    gluetun_down(State(Arc::clone(&state)), private, query).await;
+    gluetun_down(State(Arc::clone(&state)), PrivateCaller, query).await;
 
     assert!(
         state
@@ -330,25 +360,16 @@ fn arr_event(body: &str) -> axum::body::Bytes {
 #[tokio::test]
 async fn the_arr_webhook_requests_a_pass_from_a_private_address_only() {
     let (_dir, state) = unconfigured();
-    let private = ConnectInfo(SocketAddr::from(([172, 18, 0, 5], 40000)));
-    let public = ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)));
+    let docker_neighbour = [172, 18, 0, 5];
 
-    let (status, _) = arr_webhook(
-        State(Arc::clone(&state)),
-        public,
-        arr_event(r#"{"eventType":"Download"}"#),
-    )
-    .await;
+    let download = r#"{"eventType":"Download"}"#;
+    let status = hook(&state, "/hooks/arr", Some(PUBLIC), download).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     assert!(!state.take_pass_request());
 
-    let (status, body) = arr_webhook(
-        State(Arc::clone(&state)),
-        private,
-        arr_event(r#"{"eventType":"Download","series":{"id":1}}"#),
-    )
-    .await;
-    assert_eq!((status, body), (StatusCode::OK, "sync requested"));
+    let download = r#"{"eventType":"Download","series":{"id":1}}"#;
+    let status = hook(&state, "/hooks/arr", Some(docker_neighbour), download).await;
+    assert_eq!(status, StatusCode::OK);
     assert!(state.take_pass_request());
 }
 
@@ -358,18 +379,17 @@ async fn the_arr_webhook_requests_a_pass_from_a_private_address_only() {
 #[tokio::test]
 async fn the_arr_webhook_answers_a_test_event_without_a_pass() {
     let (_dir, state) = unconfigured();
-    let private = ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40000)));
 
     let (status, body) = arr_webhook(
         State(Arc::clone(&state)),
-        private,
+        PrivateCaller,
         arr_event(r#"{"eventType":"Test"}"#),
     )
     .await;
     assert_eq!((status, body), (StatusCode::OK, "test received"));
     assert!(!state.take_pass_request());
 
-    let (status, _) = arr_webhook(State(Arc::clone(&state)), private, arr_event("")).await;
+    let (status, _) = arr_webhook(State(Arc::clone(&state)), PrivateCaller, arr_event("")).await;
     assert_eq!(status, StatusCode::OK);
     assert!(state.take_pass_request());
 }

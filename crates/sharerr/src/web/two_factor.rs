@@ -9,6 +9,7 @@
 //! the form and is stored only once a code from it, and the password, check
 //! out. Signing in through a forward-auth proxy never reaches any of this.
 
+use axum::Extension;
 use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
@@ -19,7 +20,7 @@ use sharerr_store::{Store, StoreError};
 
 use crate::web::WebState;
 use crate::web::auth::{
-    COOKIE_NAME, PENDING_COOKIE, arrived_over_https, current_user, internal, password_ok,
+    COOKIE_NAME, PENDING_COOKIE, SignedIn, arrived_over_https, internal, password_ok,
     pending_cookie, sign_in,
 };
 use crate::web::templates::{LoginPage, TotpLoginPage, TotpPage, render};
@@ -130,10 +131,10 @@ pub struct PageQuery {
 
 pub async fn account_page(
     State(state): State<WebState>,
-    jar: CookieJar,
+    Extension(SignedIn(user)): Extension<SignedIn>,
     Query(query): Query<PageQuery>,
 ) -> Response {
-    let Some(username) = current_user(&state, &jar).await else {
+    let Some(username) = user else {
         return Redirect::to("/login").into_response();
     };
     let store = ok_or_return!(state.store_or_503().await);
@@ -195,10 +196,11 @@ pub struct EnableForm {
 /// are signed out.
 pub async fn enable(
     State(state): State<WebState>,
+    Extension(SignedIn(user)): Extension<SignedIn>,
     jar: CookieJar,
     Form(form): Form<EnableForm>,
 ) -> Response {
-    let Some(username) = current_user(&state, &jar).await else {
+    let Some(username) = user else {
         return Redirect::to("/login").into_response();
     };
     let store = ok_or_return!(state.store_or_503().await);
@@ -248,10 +250,10 @@ pub struct DisableForm {
 /// session alone cannot strip it.
 pub async fn disable(
     State(state): State<WebState>,
-    jar: CookieJar,
+    Extension(SignedIn(user)): Extension<SignedIn>,
     Form(form): Form<DisableForm>,
 ) -> Response {
-    let Some(username) = current_user(&state, &jar).await else {
+    let Some(username) = user else {
         return Redirect::to("/login").into_response();
     };
     let store = ok_or_return!(state.store_or_503().await);
@@ -286,10 +288,16 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use crate::web::auth::current_user;
     use crate::web::{body_of, location, web_state};
     use axum_extra::extract::cookie::Cookie;
     use secrecy::SecretString;
     use sharerr_testkit::secrets::fresh_password;
+
+    /// What `require_auth` hands a handler for the `operator` session.
+    fn operator() -> Extension<SignedIn> {
+        Extension(SignedIn(Some("operator".to_owned())))
+    }
 
     /// An account with two-step sign-in on, and its password and secret.
     async fn enrolled(state: &WebState) -> (String, String) {
@@ -412,7 +420,7 @@ mod tests {
 
         let page = account_page(
             State(state.clone()),
-            jar.clone(),
+            operator(),
             Query(PageQuery::default()),
         )
         .await;
@@ -429,6 +437,7 @@ mod tests {
 
         let response = enable(
             State(state.clone()),
+            operator(),
             jar.clone(),
             form(code(&secret), fresh_password()),
         )
@@ -440,6 +449,7 @@ mod tests {
         );
         let response = enable(
             State(state.clone()),
+            operator(),
             jar.clone(),
             form("000000".to_owned(), password.clone()),
         )
@@ -449,6 +459,7 @@ mod tests {
 
         let response = enable(
             State(state.clone()),
+            operator(),
             jar.clone(),
             form(code(&secret), password),
         )
@@ -484,6 +495,7 @@ mod tests {
         let weak = "AAAA".to_owned();
         let response = enable(
             State(state),
+            operator(),
             jar,
             Form(EnableForm {
                 code: code(&weak),
@@ -500,12 +512,11 @@ mod tests {
         let (_dir, serve) = crate::state::fixtures::unconfigured();
         let state = web_state(serve);
         let (password, secret) = enrolled(&state).await;
-        let (jar, _) = signed_in_jar(&state).await;
         let store = state.serve.store().await.unwrap();
 
         let page = account_page(
             State(state.clone()),
-            jar.clone(),
+            operator(),
             Query(PageQuery::default()),
         )
         .await;
@@ -519,7 +530,7 @@ mod tests {
         };
         let response = disable(
             State(state.clone()),
-            jar.clone(),
+            operator(),
             form(code(&secret), fresh_password()),
         )
         .await;
@@ -530,14 +541,14 @@ mod tests {
         );
         let response = disable(
             State(state.clone()),
-            jar.clone(),
+            operator(),
             form("000000".to_owned(), password.clone()),
         )
         .await;
         assert!(body_of(response).await.contains("not valid"));
         assert!(store.totp_secret("operator").await.unwrap().is_some());
 
-        let response = disable(State(state), jar, form(code(&secret), password)).await;
+        let response = disable(State(state), operator(), form(code(&secret), password)).await;
         assert_eq!(location(&response), "/settings/account/totp?saved=off");
         assert_eq!(store.totp_secret("operator").await.unwrap(), None);
     }
@@ -545,9 +556,10 @@ mod tests {
     #[tokio::test]
     async fn the_account_page_wants_a_session() {
         let (_dir, serve) = crate::state::fixtures::unconfigured();
+        // Let in by a forward-auth proxy, with no sharerr session.
         let response = account_page(
             State(web_state(serve)),
-            CookieJar::new(),
+            Extension(SignedIn(None)),
             Query(PageQuery::default()),
         )
         .await;

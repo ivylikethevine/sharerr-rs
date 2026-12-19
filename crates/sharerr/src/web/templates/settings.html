@@ -22,7 +22,7 @@
   {% call ui::doc(crate::web::docs::CONFIG_QBITTORRENT, "qBittorrent settings") %}{% endcall %}
   {% call ui::doc(crate::web::docs::QBITTORRENT_API, "qBittorrent WebUI API") %}{% endcall %}
 </div>
-{% call ui::qbit_form(locks, master_key_present, qbit_url, qbit_api_key_set, qbit_category, qbit_tag, qbit_skip_checking, "", true) %}{% endcall %}
+{% call ui::qbit_form(locks, master_key_present, qbit, "", true) %}{% endcall %}
 {% endmacro %}
 
 {% macro transmission_section() %}
@@ -380,7 +380,7 @@
 
 <h2 id="torrent-client"><svg class="sec-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2v7.5M5 6.5L8 9.5l3-3M2.5 11v1.5a1 1 0 001 1h9a1 1 0 001-1V11"/></svg>Torrent client
   {%- if torrent_backend == "qbittorrent" %}
-    {%- if qbit_api_key_set %}{% call chip("set", "qBittorrent · key set") %}{% endcall %}
+    {%- if qbit.api_key_set %}{% call chip("set", "qBittorrent · key set") %}{% endcall %}
     {%- else %}{% call chip("warn", "qBittorrent · no API key") %}{% endcall %}{% endif %}
   {%- else if torrent_backend == "transmission" %}
     {%- if transmission_password_set %}{% call chip("set", "Transmission · password set") %}{% endcall %}
@@ -443,9 +443,9 @@
 </details>
 
 <h2 id="tracker"><svg class="sec-icon" viewBox="0 0 16 16" aria-hidden="true"><path d="M8 9.5a1.5 1.5 0 100-3 1.5 1.5 0 000 3M4.8 4.8a4.5 4.5 0 000 6.4M11.2 4.8a4.5 4.5 0 010 6.4M2.6 2.6a7.6 7.6 0 000 10.8M13.4 2.6a7.6 7.6 0 010 10.8"/></svg>Tracker
-  {%- if tracker_advertised_host.is_empty() && tracker_advertised_url.is_empty() && !(gluetun.enabled && !gluetun.control_url.is_empty()) %}{% call chip("warn", "no advertised address") %}{% endcall %}
+  {%- if tracker.advertised_host.is_empty() && tracker.advertised_url.is_empty() && !(gluetun.enabled && !gluetun.control_url.is_empty()) %}{% call chip("warn", "no advertised address") %}{% endcall %}
   {%- else if tracker_token_previous_set %}{% call chip("warn", "token rotation in progress") %}{% endcall %}
-  {%- else if tracker_token_set %}{% call chip("set", "address set · token set") %}{% endcall %}
+  {%- else if tracker.token_set %}{% call chip("set", "address set · token set") %}{% endcall %}
   {%- else %}{% call chip("unset", "address set · no token") %}{% endcall %}{% endif %}</h2>
 <div class="doclinks">
   {% call ui::doc(crate::web::docs::CONFIG_TRACKER, "Tracker configuration") %}{% endcall %}
@@ -458,7 +458,7 @@
   </p>
 
   <label for="advertised_host">Advertised host</label>
-  <input id="advertised_host" name="advertised_host" value="{{ tracker_advertised_host }}"
+  <input id="advertised_host" name="advertised_host" value="{{ tracker.advertised_host }}"
          placeholder="{% if !gluetun.control_url.is_empty() && gluetun.enabled %}optional — gluetun below resolves this{% else %}the name or IP your friends reach you on{% endif %}"
          {% call ui::lock_attr(locks, "tracker.advertised_host") %}{% endcall %}>
   {% call ui::locked(locks, "tracker.advertised_host") %}{% endcall %}
@@ -482,15 +482,15 @@
   </p>
   {% endif %}
 
-  {% call ui::text_field(locks, "tracker.port", "tracker_port", "port", "Announce port", tracker_port, "default: this server's own port", "numeric", false) %}{% endcall %}
+  {% call ui::text_field(locks, "tracker.port", "tracker_port", "port", "Announce port", tracker.port, "default: this server's own port", "numeric", false) %}{% endcall %}
 
-  {% call ui::text_field(locks, "tracker.advertised_url", "advertised_url", "advertised_url", "Advertised URL (advanced)", tracker_advertised_url, "e.g. https://example.com/sharerr — overrides host and port", "", false) %}{% endcall %}
+  {% call ui::text_field(locks, "tracker.advertised_url", "advertised_url", "advertised_url", "Advertised URL (advanced)", tracker.advertised_url, "e.g. https://example.com/sharerr — overrides host and port", "", false) %}{% endcall %}
   <p class="hint">
     For reverse-proxied or IPv6 setups: a full base URL with scheme and any path
     prefix. When set, it wins over the host and port above.
   </p>
 
-  {% call ui::secret_field(master_key_present, "tracker_token", "Tracker token", "token", tracker_token_set, "clear_token", "Remove the stored token") %}{% endcall %}
+  {% call ui::secret_field(master_key_present, "tracker_token", "Tracker token", "token", tracker.token_set, "clear_token", "Remove the stored token") %}{% endcall %}
   <p class="hint">
     When set, the token is embedded in every announce URL, so holding the
     <code>.torrent</code> is what grants the right to announce. Changing it
@@ -516,7 +516,7 @@
   </p>
   {% endif %}
   <button type="submit" class="secondary" {% if !master_key_present %}disabled{% endif %}>
-    {% if tracker_token_set %}Rotate the announce token{% else %}Generate an announce token{% endif %}
+    {% if tracker.token_set %}Rotate the announce token{% else %}Generate an announce token{% endif %}
   </button>
 </form>
 

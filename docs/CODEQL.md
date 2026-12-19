@@ -92,10 +92,11 @@ matches purely on the _identifier_ text — a field or variable name matching
 `user.?(name|id)`, `pass(word|wd|...)`, or `api.?(key|tok)` — regardless of
 what value actually flows through it. That means a rename that drops those
 substrings removes the finding with zero behaviour change, which is what
-these three fields now are: `login`, `primary_credential` and
-`fallback_credential`. The vault keys `doctor` prints are unchanged; only the
-Rust identifiers naming them moved. Kept as the record of _why_ they moved,
-should the fields' names ever look like unmotivated churn in a future diff.
+these fields now are: `login`, and `credential`, a `ClientCredential` naming
+the one vault key the backend authenticates with. The vault keys `doctor`
+prints are unchanged; only the Rust identifiers naming them moved. Kept as the
+record of _why_ they moved, should the fields' names ever look like
+unmotivated churn in a future diff.
 
 That first rename cleared two of the three findings but not the username
 one, and the reason is worth recording: the query's source is the _field

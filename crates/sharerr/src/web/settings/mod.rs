@@ -46,14 +46,7 @@ use super::templates::{ArrSection, GluetunSection, LibraryRow, PathRow, Settings
 /// goes through [`rotate_tracker_token`], the same as hand-typing one in
 /// [`save_tracker`], so a generated token gets the same rotation grace period
 /// a typed one does.
-pub async fn generate_secret(
-    State(state): State<WebState>,
-    axum::extract::Path(field): axum::extract::Path<String>,
-) -> Response {
-    if field != "tracker" {
-        return reject(&state, "There is no such secret to generate.").await;
-    }
-
+pub async fn generate_secret(State(state): State<WebState>) -> Response {
     let generated = match crate::secrets::random_hex(crate::secrets::KEY_BYTES) {
         Ok(generated) => generated,
         Err(reason) => return reject(&state, &reason).await,
@@ -64,7 +57,7 @@ pub async fn generate_secret(
     }
     state.serve.invalidate("the tracker token rotated").await;
 
-    let mut page = build_page(&state, Some(field), None).await;
+    let mut page = build_page(&state, Some("tracker".to_owned()), None).await;
     page.revealed = Some(generated);
     render(&page)
 }
@@ -716,9 +709,6 @@ pub async fn save_seeding(
         Ok(limits) => limits,
         Err(err) => return reject(&state, &format!("{err:#}")).await,
     };
-    let kib_edit =
-        |path: &'static str, kib: u64| Edit::int(path, sharerr_core::saturating_i64(kib));
-
     write_config(&state, "seeding", None, move |file| {
         file.apply([
             Edit::or_unset(
@@ -729,12 +719,12 @@ pub async fn save_seeding(
             Edit::or_unset(
                 config_paths::SEEDING_QUIET_UPLOAD_LIMIT_KIB,
                 limits.quiet_upload_limit_kib,
-                kib_edit,
+                Edit::uint,
             ),
             Edit::or_unset(
                 config_paths::SEEDING_UPLOAD_LIMIT_KIB,
                 limits.upload_limit_kib,
-                kib_edit,
+                Edit::uint,
             ),
             Edit::or_unset(
                 config_paths::SEEDING_RATIO_LIMIT,
@@ -788,18 +778,15 @@ async fn save_gluetun_section(
                 url_or_unset(control_url_path, &form.control_url)?,
             ]);
 
-            let poll = form.poll_secs.trim();
-            if !poll.is_empty() {
-                let secs: u64 = poll.parse().map_err(|_| {
-                    anyhow::anyhow!("the poll interval must be a whole number of seconds")
-                })?;
+            if !form.poll_secs.trim().is_empty() {
+                let secs = parse_secs(&form.poll_secs, "the poll interval")?;
                 if secs < sharerr_core::config::GluetunConfig::MIN_POLL_SECS {
                     anyhow::bail!(
                         "the poll interval must be at least {} seconds",
                         sharerr_core::config::GluetunConfig::MIN_POLL_SECS
                     );
                 }
-                file.apply([Edit::int(poll_secs_path, i64::try_from(secs).unwrap_or(60))]);
+                file.apply([Edit::uint(poll_secs_path, secs)]);
             }
             Ok(())
         },
@@ -812,10 +799,7 @@ async fn save_gluetun_section(
 
 pub async fn save_sync(State(state): State<WebState>, Form(form): Form<SyncForm>) -> Response {
     write_config(&state, "sync", None, |file| {
-        let interval: u64 =
-            form.interval_secs.trim().parse().map_err(|_| {
-                anyhow::anyhow!("the sync interval must be a whole number of seconds")
-            })?;
+        let interval = parse_secs(&form.interval_secs, "the sync interval")?;
 
         // The same floor the background loop clamps to, read from the one
         // constant rather than retyped. Saying so here beats silently storing 5
@@ -829,10 +813,7 @@ pub async fn save_sync(State(state): State<WebState>, Form(form): Form<SyncForm>
 
         file.apply([
             Edit::bool(config_paths::SYNC_ENABLED, form.enabled.is_some()),
-            Edit::int(
-                config_paths::SYNC_INTERVAL_SECS,
-                i64::try_from(interval).unwrap_or(900),
-            ),
+            Edit::uint(config_paths::SYNC_INTERVAL_SECS, interval),
         ]);
         Ok(())
     })
@@ -877,17 +858,11 @@ pub async fn save_notifications(
     }
     // Blank leaves the interval as it is: the input renders `disabled` when a
     // `SHARERR_*` variable pins it, and a disabled input submits nothing.
-    let heartbeat_secs: Option<u64> = match form.heartbeat_secs.trim() {
+    let heartbeat_secs = match form.heartbeat_secs.trim() {
         "" => None,
-        text => match text.parse() {
+        text => match parse_secs(text, "the heartbeat interval") {
             Ok(secs) => Some(secs),
-            Err(_) => {
-                return reject(
-                    &state,
-                    "The heartbeat interval must be a whole number of seconds.",
-                )
-                .await;
-            }
+            Err(err) => return reject(&state, &format!("{err}")).await,
         },
     };
 
@@ -901,18 +876,13 @@ pub async fn save_notifications(
             };
             file.apply([Edit::str(config_paths::NOTIFICATIONS_KIND, kind.as_str())]);
 
-            let secs: u64 = form.peer_quiet_secs.trim().parse().map_err(|_| {
-                anyhow::anyhow!("the peer-quiet threshold must be a whole number of seconds")
-            })?;
-            file.apply([Edit::int(
+            let secs = parse_secs(&form.peer_quiet_secs, "the peer-quiet threshold")?;
+            file.apply([Edit::uint(
                 config_paths::NOTIFICATIONS_PEER_QUIET_SECS,
-                i64::try_from(secs).unwrap_or(604_800),
+                secs,
             )]);
             if let Some(secs) = heartbeat_secs {
-                file.apply([Edit::int(
-                    config_paths::NOTIFICATIONS_HEARTBEAT_SECS,
-                    i64::try_from(secs).unwrap_or(60),
-                )]);
+                file.apply([Edit::uint(config_paths::NOTIFICATIONS_HEARTBEAT_SECS, secs)]);
             }
 
             let selected = sharerr_core::config::NotificationTrigger::ALL
@@ -1082,11 +1052,11 @@ pub async fn save_libraries(
     // Rows arrive as two parallel lists; index them from `path` the way
     // `save_paths` does, so a malformed submission cannot pair the wrong kind
     // with a directory.
-    let rows: Vec<(String, String)> = form
+    let rows: Vec<(&str, &str)> = form
         .path
         .iter()
         .enumerate()
-        .map(|(i, path)| (path.clone(), form.kind.get(i).cloned().unwrap_or_default()))
+        .map(|(i, path)| (path.as_str(), cell(&form.kind, i)))
         .collect();
 
     let libraries = match parse_libraries(&rows) {
@@ -1110,17 +1080,11 @@ pub async fn save_paths(
     // rather than an empty field, and zipping blindly would silently pair the wrong
     // paths together — which is the single most damaging thing this page can get
     // wrong, because it makes qBittorrent seed the wrong file.
-    let rows: Vec<(String, String, String)> = form
+    let rows: Vec<(&str, &str, &str)> = form
         .arr
         .iter()
         .enumerate()
-        .map(|(i, arr)| {
-            (
-                arr.clone(),
-                form.sharerr.get(i).cloned().unwrap_or_default(),
-                form.qbit.get(i).cloned().unwrap_or_default(),
-            )
-        })
+        .map(|(i, arr)| (arr.as_str(), cell(&form.sharerr, i), cell(&form.qbit, i)))
         .collect();
 
     let mappings = match parse_path_map(&rows) {
@@ -1133,6 +1097,46 @@ pub async fn save_paths(
         Ok(())
     })
     .await
+}
+
+/// The qBittorrent form's fields, for Settings and the wizard.
+pub(super) fn qbit_fields(
+    config: &Config,
+    is_set: &impl Fn(&str) -> bool,
+) -> crate::web::templates::QbitFields {
+    crate::web::templates::QbitFields {
+        url: config.qbittorrent.url.to_string(),
+        api_key_set: is_set(secret_keys::QBITTORRENT_API_KEY),
+        category: config.qbittorrent.category.clone(),
+        tag: config.qbittorrent.tag.clone(),
+        skip_checking: config.qbittorrent.skip_checking,
+    }
+}
+
+/// The tracker form's fields, for Settings and the wizard.
+pub(super) fn tracker_fields(
+    config: &Config,
+    is_set: &impl Fn(&str) -> bool,
+) -> crate::web::templates::TrackerFields {
+    crate::web::templates::TrackerFields {
+        advertised_host: config.tracker.advertised_host.clone().unwrap_or_default(),
+        port: config.tracker.port.map_or_default(|p| p.to_string()),
+        advertised_url: url_or_empty(config.tracker.advertised_url.as_ref()),
+        token_set: is_set(secret_keys::TRACKER_TOKEN),
+    }
+}
+
+/// A whole number of seconds typed into a form; `what` names the field in
+/// the refusal.
+fn parse_secs(text: &str, what: &str) -> anyhow::Result<u64> {
+    text.trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("{what} must be a whole number of seconds"))
+}
+
+/// Row `i` of one column of a form's parallel lists, empty past its end.
+fn cell(column: &[String], i: usize) -> &str {
+    column.get(i).map_or("", String::as_str)
 }
 
 // ---------------------------------------------------------------------------
@@ -1529,8 +1533,7 @@ async fn finalize_tracker_token(state: &WebState) -> Result<(), String> {
 /// It also means the page tells the truth when the master key is missing or wrong:
 /// a secret that cannot currently be decrypted is still stored, and reporting it
 /// as unset would invite the operator to overwrite it.
-pub(super) async fn secrets_present(config: &Config) -> BTreeSet<String> {
-    let path = config.vault_path();
+pub(super) async fn secrets_present(path: std::path::PathBuf) -> BTreeSet<String> {
     tokio::task::spawn_blocking(move || Vault::key_names(&path))
         .await
         .ok()
@@ -1561,11 +1564,7 @@ fn unselected_client_configured(config: &Config, is_set: &impl Fn(&str) -> bool)
         .iter()
         .copied()
         .filter(|backend| *backend != config.torrent_backend)
-        .any(|backend| {
-            let client = config.torrent_client_for(backend);
-            client.primary_credential.is_some_and(is_set)
-                || client.fallback_credential.is_some_and(is_set)
-        })
+        .any(|backend| is_set(config.torrent_client_for(backend).credential.vault_key()))
 }
 
 /// Every notification trigger as a checkbox, ticked when in `selected`.
@@ -1770,7 +1769,7 @@ async fn build_page(
     error: Option<String>,
 ) -> SettingsPage {
     let config = state.serve.config().await;
-    let secrets = secrets_present(&config).await;
+    let secrets = secrets_present(config.vault_path()).await;
     let is_set = |key: &str| secrets.contains(key);
     let locks = super::config_io::env_overrides();
 
@@ -1817,11 +1816,7 @@ async fn build_page(
         torrent_backend: config.torrent_backend.as_str(),
         unselected_client_configured: unselected_client_configured(&config, &is_set),
 
-        qbit_url: config.qbittorrent.url.to_string(),
-        qbit_api_key_set: is_set(secret_keys::QBITTORRENT_API_KEY),
-        qbit_category: config.qbittorrent.category.clone(),
-        qbit_tag: config.qbittorrent.tag.clone(),
-        qbit_skip_checking: config.qbittorrent.skip_checking,
+        qbit: qbit_fields(&config, &is_set),
 
         transmission_url: config.transmission.url.to_string(),
         transmission_username: config.transmission.login.clone(),
@@ -1859,10 +1854,7 @@ async fn build_page(
         seeding_hybrid: config.seeding.hybrid,
         feed_magnet_links: config.feed.magnet_links,
 
-        tracker_advertised_host: config.tracker.advertised_host.clone().unwrap_or_default(),
-        tracker_port: config.tracker.port.map_or_default(|p| p.to_string()),
-        tracker_advertised_url: url_or_empty(config.tracker.advertised_url.as_ref()),
-        tracker_token_set: is_set(secret_keys::TRACKER_TOKEN),
+        tracker: tracker_fields(&config, &is_set),
         tracker_token_previous_set: is_set(secret_keys::TRACKER_TOKEN_PREVIOUS),
         tracker_token_previous_last_used: state
             .serve

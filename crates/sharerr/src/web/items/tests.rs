@@ -702,8 +702,7 @@ async fn a_live_swarm_is_counted_on_its_row() {
     };
     serve
         .swarms()
-        .announce(&request, "203.0.113.1:6881".parse().unwrap())
-        .await;
+        .announce(&request, "203.0.113.1:6881".parse().unwrap());
     let state = web_state(serve);
 
     let html = body_of(page(State(state), Query(ItemsQuery::default())).await).await;
@@ -1438,8 +1437,7 @@ async fn detail_lists_the_live_swarm_with_masked_peer_addresses() {
     };
     serve
         .swarms()
-        .announce(&request, "203.0.113.1:6881".parse().unwrap())
-        .await;
+        .announce(&request, "203.0.113.1:6881".parse().unwrap());
     let state = web_state(serve);
 
     let html = body_of(

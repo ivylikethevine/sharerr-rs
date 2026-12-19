@@ -135,6 +135,7 @@ pub(crate) async fn pull(
     base: &str,
     key: &str,
 ) -> Result<usize, String> {
+    // Trimmed once here: the download links below are built on it too.
     let base = base.trim_end_matches('/');
     let response = http
         .get(format!("{base}/api/catalog"))
@@ -172,7 +173,7 @@ fn entries_from(base: &str, catalog: Catalog) -> Vec<CatalogEntry> {
         .into_iter()
         .take(MAX_ENTRIES)
         .filter_map(|raw| serde_json::from_value::<CatalogItem>(raw).ok())
-        .filter(|item| item.info_hash.len() == 40 && hex::decode(&item.info_hash).is_ok())
+        .filter(|item| sharerr_torrent::announce::info_hash_from_hex(&item.info_hash).is_some())
         .map(|item| {
             let info_hash = item.info_hash.to_ascii_lowercase();
             CatalogEntry {

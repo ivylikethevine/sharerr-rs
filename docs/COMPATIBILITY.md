@@ -15,6 +15,7 @@ being either committed to or declined, see
   - [Torrent clients (what actually seeds)](#torrent-clients-what-actually-seeds)
   - [Indexers (what consumes the feed)](#indexers-what-consumes-the-feed)
   - [The feed's magnet link](#the-feeds-magnet-link)
+  - [Browsers](#browsers)
 - [Not supported](#not-supported)
   - [Media-server library sources (Jellyfin, Emby, Plex)](#media-server-library-sources-jellyfin-emby-plex)
   - [Readarr as a direct indexer](#readarr-as-a-direct-indexer)
@@ -23,6 +24,8 @@ being either committed to or declined, see
   - [Multi-user](#multi-user)
   - [Publishing to crates.io](#publishing-to-cratesio)
   - [A maintained CHANGELOG.md](#a-maintained-changelogmd)
+  - [One long-lived vault handle](#one-long-lived-vault-handle)
+  - [One write transaction per newly shared item](#one-write-transaction-per-newly-shared-item)
 
 ## Supported services
 
@@ -177,6 +180,12 @@ torrent's swarm**, the one property `private` exists to guarantee. See
 [`docs/SETTINGS.md`](SETTINGS.md#seeding) for both fields' settings-page
 documentation.
 
+### Browsers
+
+The web UI's colors use CSS `light-dark()`, which every major browser has
+shipped since May 2024. An older browser renders the pages in its own
+default colors, light or dark switch included.
+
 ## Not supported
 
 One place to check before re-proposing something.
@@ -245,3 +254,16 @@ worse, since it can only drift from what shipped. The roadmap stays
 a to-do list, not a log: an entry is removed once it ships, not dated and
 kept. The Release attaches no binaries; the container image is the only
 distribution channel.
+
+### One long-lived vault handle
+
+Decided against. Every `Vault::open` pays the Argon2 derivation (about 16 ms
+and 19 MiB), but a handle cached in `ServeState` would miss a rotated
+master-key file and fail on a vault file replaced since it opened, where a
+fresh open succeeds.
+
+### One write transaction per newly shared item
+
+Decided against. Folding the share path's five writes into one transaction
+would make a failed origin or stamp write roll back the seeding record, where
+today the item keeps seeding without it.

@@ -283,7 +283,7 @@ async fn handle_announce(
     }
 
     let addr = request.resolve_addr(remote.ip());
-    let response = state.swarms().announce(&request, addr).await;
+    let response = state.swarms().announce(&request, addr);
 
     if let Some(peer_id) = auth.attributed_to {
         crate::torznab::record_sighting(
@@ -389,7 +389,7 @@ async fn handle_scrape(
         return bencode(scrape_bencode(&[]));
     }
 
-    let (complete, incomplete) = state.swarms().scrape(&info_hash).await;
+    let (complete, incomplete) = state.swarms().scrape(&info_hash);
     bencode(scrape_bencode(&[(info_hash, complete, incomplete)]))
 }
 
@@ -531,7 +531,10 @@ fn bencode(body: Vec<u8>) -> Response {
 /// The URL path one torrent is served under — the shape [`torrent_file`] parses
 /// back apart. Kept beside the route so the feed's links cannot drift from it.
 pub(crate) fn torrent_download_path(info_hash: &str) -> String {
-    format!("/torrents/{info_hash}.torrent")
+    format!(
+        "/torrents/{}",
+        sharerr_torrent::torrent_file_name(info_hash)
+    )
 }
 
 /// The optional query string on a `.torrent` download.

@@ -997,12 +997,24 @@ fn matches_content_path(torrent: &TorrentSummary, target: &Path) -> bool {
     Path::new(&torrent.content_path) == target
 }
 
-/// Whether this torrent's save path could contain `target` at all.
+/// Whether this torrent could hold `target` somewhere inside it, so is worth
+/// asking for its file list.
 ///
-/// Compared component-wise, so `/downloads/tv` does not appear to contain
-/// `/downloads/tv-archive/...` the way a string prefix check would.
+/// Only a torrent whose content path is a directory above `target` can: a
+/// single-file torrent's content path is its one file, which
+/// [`matches_content_path`] has already ruled out. A torrent that reports no
+/// content path falls back to its save path. Compared component-wise, so
+/// `/downloads/tv` does not appear to contain `/downloads/tv-archive/...` the
+/// way a string prefix check would.
 fn could_contain(torrent: &TorrentSummary, target: &Path) -> bool {
-    !torrent.save_path.is_empty() && target.starts_with(&torrent.save_path)
+    if torrent.save_path.is_empty() {
+        return false;
+    }
+    if torrent.content_path.is_empty() {
+        return target.starts_with(&torrent.save_path);
+    }
+    let content = Path::new(&torrent.content_path);
+    target != content && target.starts_with(content)
 }
 
 /// Whether any file in the torrent resolves to `target`.

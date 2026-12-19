@@ -43,15 +43,15 @@ fn a_timestamp_in_the_future_is_not_rendered_as_nonsense() {
 fn a_peer_that_has_never_connected_says_so() {
     let peer = crate::test_support::peer("Sam", PeerScope::All);
 
-    assert_eq!(row(&peer, &[], false, None).last_seen, "never");
-    assert!(!row(&peer, &[], false, None).revoked);
+    assert_eq!(row(&peer, "sharerr", &[], false, None).last_seen, "never");
+    assert!(!row(&peer, "sharerr", &[], false, None).revoked);
     assert_eq!(
-        row(&peer, &[], false, None).served,
+        row(&peer, "sharerr", &[], false, None).served,
         "",
         "nothing served renders as nothing, not as 0 B"
     );
-    let rendered = row(&peer, &[], false, None);
-    assert_eq!(rendered.setup_done, 1, "only the key has been issued");
+    let rendered = row(&peer, "sharerr", &[], false, None);
+    assert_eq!(rendered.setup_done(), 1, "only the key has been issued");
     assert_eq!(rendered.setup.len(), 4);
     assert!(rendered.setup[0].done);
     assert!(!rendered.setup[1].done);
@@ -77,22 +77,22 @@ fn setup_steps_track_what_the_row_can_prove() {
         EndpointKind::Client,
         sharerr_store::ObservedVia::Gossip,
     )];
-    let rendered = row(&peer, &relayed, false, None);
-    assert_eq!(rendered.setup_done, 2, "feed pulled, but no announce yet");
+    let rendered = row(&peer, "sharerr", &relayed, false, None);
+    assert_eq!(rendered.setup_done(), 2, "feed pulled, but no announce yet");
     assert!(!rendered.setup[2].done);
 
     let direct = [
         endpoint(EndpointKind::Api, sharerr_store::ObservedVia::Direct),
         endpoint(EndpointKind::Client, sharerr_store::ObservedVia::Direct),
     ];
-    let rendered = row(&peer, &direct, false, None);
-    assert_eq!(rendered.setup_done, 3);
+    let rendered = row(&peer, "sharerr", &direct, false, None);
+    assert_eq!(rendered.setup_done(), 3);
     assert!(rendered.setup[2].done);
     assert!(!rendered.setup[3].done, "no gossip identity bound yet");
 
     peer.pubkey = Some("aa11".to_owned());
-    let rendered = row(&peer, &direct, true, None);
-    assert_eq!(rendered.setup_done, 4);
+    let rendered = row(&peer, "sharerr", &direct, true, None);
+    assert_eq!(rendered.setup_done(), 4);
     assert!(rendered.setup.iter().all(|step| step.done));
 }
 
@@ -105,7 +105,7 @@ fn a_peer_that_has_pulled_something_shows_how_much() {
         ..crate::test_support::peer("Sam", PeerScope::All)
     };
 
-    let rendered = row(&peer, &[], false, None);
+    let rendered = row(&peer, "sharerr", &[], false, None);
     assert_eq!(rendered.served, "3.2 GiB");
     assert_eq!(rendered.shared_on, "512 B");
 }
@@ -118,7 +118,7 @@ fn a_revoked_peer_is_marked_as_such() {
         ..crate::test_support::peer("Sam", PeerScope::Tv)
     };
 
-    assert!(row(&peer, &[], false, None).revoked);
+    assert!(row(&peer, "sharerr", &[], false, None).revoked);
 }
 
 // ------------------------------------------------------------- handlers

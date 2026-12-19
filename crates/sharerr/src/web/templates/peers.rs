@@ -65,8 +65,13 @@ pub struct PeerRow {
     /// order, each with whether it has happened. The answer to "is my friend
     /// actually set up", step by step, where "last seen: never" only said no.
     pub setup: Vec<SetupStep>,
+}
+
+impl PeerRow {
     /// How many of `setup` are done, for the "2/4" the table shows.
-    pub setup_done: usize,
+    pub fn setup_done(&self) -> usize {
+        self.setup.iter().filter(|step| step.done).count()
+    }
 }
 
 /// The printable per-friend guide: the Prowlarr steps with the feed URL

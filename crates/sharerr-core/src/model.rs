@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 
 /// Where a shared item was discovered: one of the *arr apps, or a plain
 /// tagged directory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MediaSource {
     Sonarr,
     Radarr,
@@ -506,8 +505,7 @@ impl CatalogEntry {
 }
 
 /// Lifecycle of a shared item.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShareState {
     /// Discovered and recorded, torrent not yet created.
     Pending,

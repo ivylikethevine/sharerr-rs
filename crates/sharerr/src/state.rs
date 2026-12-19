@@ -157,23 +157,23 @@ struct VaultCaches {
     /// This instance's gossip signing identity: the pull side of gossip is asked
     /// on every friend's poll.
     gossip_identity: RwLock<Option<Option<Arc<crate::gossip::Identity>>>>,
-    /// The bearer token `/metrics` requires: a scrape target is polled on whatever
-    /// interval the operator's Prometheus uses, often as tight as every 15 seconds.
-    /// See [`ServeState::try_metrics_token`] for the fail-closed contract this
-    /// cache exists to serve, not just to speed up.
-    metrics_token: RwLock<Option<Option<String>>>,
-    /// The management API's bearer token, for the same reason as `metrics_token`.
-    api_token: RwLock<Option<Option<String>>>,
-    /// The gluetun pollers' control-server API keys: a poller re-reads its key every
-    /// interval, so a default 60-second poll would pay 1,440 derivations a day.
-    tracker_gluetun_key: RwLock<Option<Option<SecretString>>>,
-    client_gluetun_key: RwLock<Option<Option<SecretString>>>,
-    /// The notification senders' URLs: the webhook is read on every event sent,
-    /// the heartbeat on every push. Kept as the stored string; `notify` parses
-    /// it, so a value that is not a URL still warns on every use.
-    webhook_url: RwLock<Option<Option<SecretString>>>,
-    heartbeat_url: RwLock<Option<Option<SecretString>>>,
+    /// One cache per single-secret vault key, made on first use:
+    ///
+    /// - the bearer tokens `/metrics` and the management API require, since a
+    ///   scrape target is polled as often as every 15 seconds; see
+    ///   [`ServeState::try_metrics_token`] for the fail-closed contract this
+    ///   serves, not just speeds up;
+    /// - the gluetun pollers' control-server API keys, re-read every
+    ///   interval, so a default 60-second poll would pay 1,440 derivations a
+    ///   day;
+    /// - the notification senders' URLs, read on every event sent and every
+    ///   heartbeat push. Kept as the stored string; `notify` parses it, so a
+    ///   value that is not a URL still warns on every use.
+    secrets: std::sync::Mutex<std::collections::HashMap<&'static str, Arc<SecretCache>>>,
 }
+
+/// One vault key's cached value: see [`VaultCaches`].
+type SecretCache = RwLock<Option<Option<SecretString>>>;
 
 /// Which notification URL [`ServeState::notification_url`] reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -523,14 +523,25 @@ impl ServeState {
         Ok(value)
     }
 
-    /// [`Self::try_cached_from_vault`] for a plain string secret under `key`.
-    async fn try_vault_string(
-        &self,
-        cache: &RwLock<Option<Option<String>>>,
-        key: &'static str,
-    ) -> Result<Option<String>, String> {
-        self.try_cached_from_vault(cache, |vault| vault_string(&vault, key))
+    /// [`Self::try_cached_from_vault`] for the single secret under `key`, in
+    /// that key's own cache.
+    async fn try_cached_secret(&self, key: &'static str) -> Result<Option<SecretString>, String> {
+        let cache = {
+            let caches = self.vault_caches().await;
+            let mut secrets = caches
+                .secrets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            Arc::clone(secrets.entry(key).or_default())
+        };
+        self.try_cached_from_vault(&cache, move |vault| vault.get(key).ok().flatten())
             .await
+    }
+
+    /// [`Self::try_cached_secret`] as a plain string.
+    async fn try_cached_string(&self, key: &'static str) -> Result<Option<String>, String> {
+        let secret = self.try_cached_secret(key).await?;
+        Ok(secret.map(|secret| secret.expose_secret().to_owned()))
     }
 
     /// [`Self::try_cached_from_vault`] for the accessors where an unopenable
@@ -594,17 +605,13 @@ impl ServeState {
     /// transient vault error cannot be mistaken for "there is no token" and
     /// admit an unauthenticated scrape.
     pub async fn try_metrics_token(&self) -> Result<Option<String>, String> {
-        let caches = self.vault_caches().await;
-        self.try_vault_string(&caches.metrics_token, secret_keys::METRICS_TOKEN)
-            .await
+        self.try_cached_string(secret_keys::METRICS_TOKEN).await
     }
 
     /// The management API's bearer token, failing closed exactly as
     /// [`Self::try_metrics_token`] does.
     pub async fn try_api_token(&self) -> Result<Option<String>, String> {
-        let caches = self.vault_caches().await;
-        self.try_vault_string(&caches.api_token, secret_keys::API_TOKEN)
-            .await
+        self.try_cached_string(secret_keys::API_TOKEN).await
     }
 
     /// When the previous shared tracker token was last actually used.
@@ -615,15 +622,9 @@ impl ServeState {
     /// A gluetun poller's control-server API key, cached after the first read.
     ///
     pub async fn gluetun_api_key(&self, target: GluetunTarget) -> Option<SecretString> {
-        let caches = self.vault_caches().await;
-        let cache = match target {
-            GluetunTarget::Tracker => &caches.tracker_gluetun_key,
-            GluetunTarget::Client => &caches.client_gluetun_key,
-        };
-        self.cached_from_vault(cache, move |vault| {
-            vault.get(target.credential_key()).ok().flatten()
-        })
-        .await
+        self.try_cached_secret(target.credential_key())
+            .await
+            .unwrap_or_default()
     }
 
     /// A notification sender's stored URL, cached after the first read.
@@ -633,15 +634,9 @@ impl ServeState {
     /// a settings save drops the cache, so a `sharerr vault set` against a
     /// running instance is seen at its next save or restart.
     pub async fn notification_url(&self, which: NotificationUrl) -> Option<SecretString> {
-        let caches = self.vault_caches().await;
-        let cache = match which {
-            NotificationUrl::Webhook => &caches.webhook_url,
-            NotificationUrl::Heartbeat => &caches.heartbeat_url,
-        };
-        self.cached_from_vault(cache, move |vault| {
-            vault.get(which.secret_key()).ok().flatten()
-        })
-        .await
+        self.try_cached_secret(which.secret_key())
+            .await
+            .unwrap_or_default()
     }
 
     /// This instance's gossip signing identity, cached after the first load.
