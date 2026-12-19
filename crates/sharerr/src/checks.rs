@@ -530,7 +530,7 @@ pub fn build_torrent_client(
 ) -> Result<Arc<dyn TorrentClient>, String> {
     Ok(match (backend, credential) {
         // Unreachable through `resolve_torrent_credential`, which resolves
-        // qBittorrent's `ClientCredential::ApiKey` only to an API key. Reported
+        // qBittorrent's `ClientCredential::Bearer` only to an API key. Reported
         // rather than matched away, since a caller may build any credential.
         (TorrentBackend::Qbittorrent, TorrentCredential::Password(_)) => {
             return Err(
@@ -615,8 +615,8 @@ pub fn resolve_torrent_credential(
 ) -> Result<Option<TorrentCredential>, String> {
     let stored = secret(client.credential.vault_key())?;
     Ok(stored.map(|value| match client.credential {
-        ClientCredential::ApiKey(_) => TorrentCredential::ApiKey(value),
-        ClientCredential::Password(_) => TorrentCredential::Password(value),
+        ClientCredential::Bearer(_) => TorrentCredential::ApiKey(value),
+        ClientCredential::SignIn(_) => TorrentCredential::Password(value),
     }))
 }
 

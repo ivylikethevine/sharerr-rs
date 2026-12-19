@@ -319,7 +319,7 @@ impl Config {
                 // qBittorrent authenticates by API key alone — see
                 // `secret_keys::QBITTORRENT_API_KEY`.
                 login: None,
-                credential: ClientCredential::ApiKey(secret_keys::QBITTORRENT_API_KEY),
+                credential: ClientCredential::Bearer(secret_keys::QBITTORRENT_API_KEY),
                 category: &self.qbittorrent.category,
                 tag: &self.qbittorrent.tag,
                 skip_checking: self.qbittorrent.skip_checking,
@@ -328,7 +328,7 @@ impl Config {
                 url: &self.transmission.url,
                 login: Some(&self.transmission.login),
                 // Transmission's RPC has no key auth, only a username and password.
-                credential: ClientCredential::Password(secret_keys::TRANSMISSION_PASSWORD),
+                credential: ClientCredential::SignIn(secret_keys::TRANSMISSION_PASSWORD),
                 // Transmission has only labels, so the category and tag collapse
                 // into one value, and there is no skip-check switch to honour.
                 category: &self.transmission.label,
@@ -340,7 +340,7 @@ impl Config {
                 login: Some(&self.rtorrent.login),
                 // rTorrent's XML-RPC has no key auth of its own — see
                 // `sharerr_rtorrent`'s module docs.
-                credential: ClientCredential::Password(secret_keys::RTORRENT_PASSWORD),
+                credential: ClientCredential::SignIn(secret_keys::RTORRENT_PASSWORD),
                 // Same collapse as Transmission: one free-text slot
                 // (`d.custom1`) stands in for both category and tag.
                 category: &self.rtorrent.label,
@@ -353,7 +353,7 @@ impl Config {
                 url: &self.deluge.url,
                 // The web UI has a password and no accounts.
                 login: None,
-                credential: ClientCredential::Password(secret_keys::DELUGE_PASSWORD),
+                credential: ClientCredential::SignIn(secret_keys::DELUGE_PASSWORD),
                 // Same collapse as Transmission: one label plugin slot.
                 category: &self.deluge.label,
                 tag: &self.deluge.label,

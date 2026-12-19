@@ -238,7 +238,7 @@ fn torrent_client_for_ignores_the_currently_selected_backend() {
     assert_eq!(qbit.url.as_str(), "http://qbit.example:8080/");
     assert_eq!(
         qbit.credential,
-        ClientCredential::ApiKey(secret_keys::QBITTORRENT_API_KEY)
+        ClientCredential::Bearer(secret_keys::QBITTORRENT_API_KEY)
     );
 
     let transmission = config.torrent_client_for(TorrentBackend::Transmission);
@@ -246,7 +246,7 @@ fn torrent_client_for_ignores_the_currently_selected_backend() {
     assert_eq!(transmission.login, Some("sam"));
     assert_eq!(
         transmission.credential,
-        ClientCredential::Password(secret_keys::TRANSMISSION_PASSWORD)
+        ClientCredential::SignIn(secret_keys::TRANSMISSION_PASSWORD)
     );
 
     let rtorrent = config.torrent_client_for(TorrentBackend::Rtorrent);
@@ -256,7 +256,7 @@ fn torrent_client_for_ignores_the_currently_selected_backend() {
     assert_eq!(rtorrent.login, Some("alex"));
     assert_eq!(
         rtorrent.credential,
-        ClientCredential::Password(secret_keys::RTORRENT_PASSWORD)
+        ClientCredential::SignIn(secret_keys::RTORRENT_PASSWORD)
     );
     assert!(
         !rtorrent.skip_checking,

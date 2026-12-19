@@ -43,16 +43,18 @@ pub struct TorrentClientConfig<'a> {
 /// secret itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClientCredential {
-    ApiKey(&'static str),
-    /// Sent with [`TorrentClientConfig::login`] where the client has accounts.
-    Password(&'static str),
+    /// A key sent as a bearer header on every request: qBittorrent's API key.
+    Bearer(&'static str),
+    /// Sent with [`TorrentClientConfig::login`] where the client has accounts:
+    /// the others' password.
+    SignIn(&'static str),
 }
 
 impl ClientCredential {
     /// The vault key, whichever kind it is.
     pub fn vault_key(self) -> &'static str {
         match self {
-            Self::ApiKey(key) | Self::Password(key) => key,
+            Self::Bearer(key) | Self::SignIn(key) => key,
         }
     }
 }

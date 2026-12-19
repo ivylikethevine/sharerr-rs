@@ -125,6 +125,13 @@ All of it renamed around the word `credential` — `credential_for`,
 of the heuristic's regexes. As before, no vault key, TOML key, or printed
 message changed; only the Rust identifiers naming them moved.
 
+An **enum variant** is a source the same way. `ClientCredential`'s variants
+were `ApiKey` and `Password`, each holding a vault key name, and every
+constructor call reached the `println!` in `doctor`'s `Report::push` through
+`ClientCredential::vault_key`. They are `Bearer` and `SignIn`, after how
+each credential is sent; `TorrentCredential`, which holds the secret itself
+and never reaches a log, keeps its names.
+
 `sharerr account disable-totp` hit the same query on its one `println!`: the
 account name arrives as a `username` clap field and parameter, and both are
 now `login` (`#[arg(value_name = "USERNAME")]` keeps the `<USERNAME>`

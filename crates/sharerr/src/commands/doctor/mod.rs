@@ -214,8 +214,8 @@ async fn checks(
 
     // The *arr probes and the library scan run together, the walks off the
     // runtime, the same gather the diagnostics page renders.
-    let secret = |key: &'static str| vault_secret(vault.as_ref(), key);
-    let snapshot = checks::snapshot(config, &secret).await;
+    let stored = |key: &'static str| vault_credential(vault.as_ref(), key);
+    let snapshot = checks::snapshot(config, &stored).await;
 
     let mut discovered = Vec::new();
     for (kind, outcome) in snapshot.sources {
@@ -417,7 +417,10 @@ fn fail_missing(report: &mut Report, key: &str) {
 /// wording for a vault that did not open or could not be read. An unreadable
 /// key carries the cause chain: vault errors wrap a source (a decryption or
 /// I/O failure), and that source is what tells the operator what to fix.
-fn vault_secret(vault: Option<&Vault>, key: &'static str) -> Result<Option<SecretString>, String> {
+fn vault_credential(
+    vault: Option<&Vault>,
+    key: &'static str,
+) -> Result<Option<SecretString>, String> {
     let Some(vault) = vault else {
         // The vault section already said why it could not be opened; do not
         // restate it, but do record that this check could not run.
@@ -448,7 +451,7 @@ fn credential(
     key: &'static str,
     report: &mut Report,
 ) -> Option<SecretString> {
-    match vault_secret(vault, key) {
+    match vault_credential(vault, key) {
         Ok(Some(value)) => Some(value),
         Ok(None) => {
             fail_missing(report, key);

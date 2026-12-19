@@ -60,7 +60,7 @@ async fn check_arr(
             checks::check_arr(
                 kind,
                 Some(&service.url),
-                vault_secret(vault, key),
+                vault_credential(vault, key),
                 &config.tag,
             )
             .await
@@ -281,7 +281,7 @@ fn fail_missing_counts_as_a_failure() {
 /// than calling the key missing.
 #[test]
 fn a_secret_without_a_vault_is_skipped_not_missing() {
-    let reason = vault_secret(None, secret_keys::SONARR_API_KEY).unwrap_err();
+    let reason = vault_credential(None, secret_keys::SONARR_API_KEY).unwrap_err();
     assert!(reason.starts_with("skipped:"), "{reason}");
 }
 
@@ -376,7 +376,7 @@ fn a_stored_api_key_resolves_to_an_api_key() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(ClientCredential::ApiKey("qbittorrent.api_key")),
+        &client(ClientCredential::Bearer("qbittorrent.api_key")),
         &mut report,
     );
 
@@ -399,7 +399,7 @@ fn a_stored_password_resolves_to_a_password() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(ClientCredential::Password("transmission.password")),
+        &client(ClientCredential::SignIn("transmission.password")),
         &mut report,
     );
 
@@ -418,7 +418,7 @@ fn a_missing_password_is_reported_missing() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(ClientCredential::Password("transmission.password")),
+        &client(ClientCredential::SignIn("transmission.password")),
         &mut report,
     );
 
@@ -434,7 +434,7 @@ fn a_missing_api_key_is_reported_missing() {
 
     let credential = check_torrent_credential(
         &vault,
-        &client(ClientCredential::ApiKey("qbittorrent.api_key")),
+        &client(ClientCredential::Bearer("qbittorrent.api_key")),
         &mut report,
     );
 
