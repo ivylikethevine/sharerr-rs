@@ -17,8 +17,9 @@ checks against something else that answers on the same port.
 - Check that what answers is the process the script started (its PID, its
   container ID, or a marker it wrote), not just that the port responds.
 - Stop everything the script started when it exits:
-  `trap cleanup EXIT INT TERM HUP`, stop the process groups or the compose
-  project, then check that the ports are free and warn when one is not.
+  `trap cleanup EXIT INT TERM HUP`, stop each process by the PID the script
+  recorded for it, never a whole group, or the compose project, then check
+  that the ports are free and warn when one is not.
 - Two runs that use the same default ports never run side by side; give one
   its own ports through the environment.
 
