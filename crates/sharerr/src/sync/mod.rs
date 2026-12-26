@@ -50,49 +50,6 @@ pub(crate) fn token_fingerprint(announce: &AnnounceSet) -> Option<String> {
     Some(fingerprint(&token))
 }
 
-#[cfg(test)]
-mod fingerprint_tests {
-    #![allow(clippy::unwrap_used)]
-
-    use super::*;
-
-    fn announce(primary: &str) -> AnnounceSet {
-        AnnounceSet::single(url::Url::parse(primary).unwrap())
-    }
-
-    #[test]
-    fn the_same_token_always_fingerprints_the_same_way() {
-        assert_eq!(fingerprint("s3cret"), fingerprint("s3cret"));
-    }
-
-    #[test]
-    fn different_tokens_fingerprint_differently() {
-        assert_ne!(fingerprint("s3cret"), fingerprint("different"));
-    }
-
-    /// Never the token itself — the whole point of storing this instead.
-    #[test]
-    fn the_fingerprint_does_not_contain_the_token() {
-        assert!(!fingerprint("s3cret").contains("s3cret"));
-    }
-
-    #[test]
-    fn an_announce_url_with_no_token_fingerprints_to_none() {
-        assert_eq!(
-            token_fingerprint(&announce("http://sharerr.example/announce")),
-            None
-        );
-    }
-
-    #[test]
-    fn an_announce_url_with_a_token_fingerprints_it() {
-        let with = token_fingerprint(&announce("http://sharerr.example/announce/tok1"));
-        let other = token_fingerprint(&announce("http://sharerr.example/announce/tok2"));
-        assert!(with.is_some());
-        assert_ne!(with, other);
-    }
-}
-
 /// Anything that can answer "which files should be shared right now?".
 ///
 /// The *arr clients and the directory scanner disagree about everything except
@@ -1403,4 +1360,47 @@ fn build_tracker(
     let token = vault.get(secret_keys::TRACKER_TOKEN)?;
     let token = token.as_ref().map(secrecy::ExposeSecret::expose_secret);
     Ok(Arc::new(BuiltinTracker::new(endpoint, token)))
+}
+
+#[cfg(test)]
+mod fingerprint_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn announce(primary: &str) -> AnnounceSet {
+        AnnounceSet::single(url::Url::parse(primary).unwrap())
+    }
+
+    #[test]
+    fn the_same_token_always_fingerprints_the_same_way() {
+        assert_eq!(fingerprint("s3cret"), fingerprint("s3cret"));
+    }
+
+    #[test]
+    fn different_tokens_fingerprint_differently() {
+        assert_ne!(fingerprint("s3cret"), fingerprint("different"));
+    }
+
+    /// Never the token itself — the whole point of storing this instead.
+    #[test]
+    fn the_fingerprint_does_not_contain_the_token() {
+        assert!(!fingerprint("s3cret").contains("s3cret"));
+    }
+
+    #[test]
+    fn an_announce_url_with_no_token_fingerprints_to_none() {
+        assert_eq!(
+            token_fingerprint(&announce("http://sharerr.example/announce")),
+            None
+        );
+    }
+
+    #[test]
+    fn an_announce_url_with_a_token_fingerprints_it() {
+        let with = token_fingerprint(&announce("http://sharerr.example/announce/tok1"));
+        let other = token_fingerprint(&announce("http://sharerr.example/announce/tok2"));
+        assert!(with.is_some());
+        assert_ne!(with, other);
+    }
 }
