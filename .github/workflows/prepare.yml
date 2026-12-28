@@ -61,9 +61,14 @@ jobs:
       code: ${{ steps.decide.outputs.code }}
       changes: ${{ steps.decide.outputs.changes }}
     steps:
+      # block: the checkout and the API the paths filter lists a pull
+      # request's files through.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
 
       # Through env:, not inlined into the run: line — a template expanded
       # straight into a shell command is exactly what a crafted PR title or

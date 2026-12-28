@@ -50,9 +50,10 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
+      # block, with no host allowed: the step only runs jq.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
 
       # Through env:, not inlined: a dispatch input is text a caller chose.
       - id: plan
@@ -84,6 +85,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     steps:
+      # Audit by decision: the stacks' torrent clients reach DHT peers at
+      # whatever addresses and ports the swarm hands them, which no fixed
+      # list can hold.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
           egress-policy: audit
@@ -126,9 +130,14 @@ jobs:
       # the one write this job does: upsert (and close) its own tracking issue
       issues: write
     steps:
+      # block: the checkout, and the API the tracking issue is written
+      # through.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

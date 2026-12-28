@@ -192,8 +192,8 @@ The assurance case follows from [the threat model](#threat-model):
   `.config/mise/mise.lock`) and
   lockfile-pinned npm tools (an advisory against one that has no patched
   release is accepted with a reason in `.github/osv-scanner.toml`), and
-  `step-security/harden-runner` audits every job's network egress, blocking
-  it outright in seven jobs, the two release jobs among them. The detail is in [`RELEASING.md`](RELEASING.md) and
+  `step-security/harden-runner` blocks every job's network egress to an
+  allowlist, except in four jobs whose reach is not a fixed list. The detail is in [`RELEASING.md`](RELEASING.md) and
   [`CONTRIBUTING.md`](CONTRIBUTING.md#what-ci-runs).
 - **What this does not cover, by design**: no account lockout, security
   response headers off unless `server.security_headers` is set, no recovery

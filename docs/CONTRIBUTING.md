@@ -202,11 +202,14 @@ digest, a crate, an npm package or a Terraform provider falls behind, and
 each bump is a hand edit made from its tracking issue; the mise lock's CI
 tools move with the shared CI's sync.
 
-Every job in every workflow starts with `step-security/harden-runner`, in
-`audit` mode except eight jobs that `block` egress to an allowlist:
-`docker.yml`'s `publish` and `release`, `codeql.yml`'s `analyze-actions`,
-`pages.yml`'s `build` and `deploy`, `release-note.yml`'s `release-note`,
-`scorecard.yml`'s `analysis` and `tool-versions.yml`'s `check`.
+Every job in every workflow starts with `step-security/harden-runner`,
+which blocks egress to an allowlist taken from the job's own audit runs. Four
+jobs stay in `audit` mode, because what they reach is not a fixed list:
+`link-check.yml`, which follows any link a doc holds; `codeql.yml`'s Rust
+job, whose extraction may resolve dependencies; `docker-image.yml`'s build,
+whose self-hosted `RUNNER_LABEL` box has no agent; and `integration.yml`'s
+tiers, whose torrent clients reach DHT peers. On that box the agent only
+logs, so `ci.yml`'s jobs that run there block on hosted runners alone.
 `.github/scripts/lint_workflows.sh` (rule 6) fails a job that does not start
 with it.
 
