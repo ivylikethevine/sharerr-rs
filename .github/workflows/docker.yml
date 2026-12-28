@@ -86,9 +86,13 @@ jobs:
     outputs:
       prerelease: ${{ steps.format.outputs.prerelease }}
     steps:
+      # block: the checkout, and the API ci.yml's runs are read through.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
 
       # The same shape check docker-image.yml's `version` step applies before
       # it builds, repeated here so the gate's verdict does not depend on
@@ -341,9 +345,25 @@ jobs:
     env:
       REF: ${{ matrix.ref }}
     steps:
+      # block: the checkout, the GitHub API code scanning takes the SARIF
+      # through, the cache service, and the release hosts that serve trivy on
+      # a setup-tools cache miss; ghcr.io and the host its layers come from,
+      # for the image and for trivy's database when mirror.gcr.io fails; and
+      # trivy's version check. image-scan.yml's published-image job holds the
+      # same list.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            mirror.gcr.io:443
+            check.trivy.dev:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

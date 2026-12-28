@@ -142,9 +142,13 @@ jobs:
     outputs:
       run: ${{ steps.find.outputs.run }}
     steps:
+      # block: the checkout and the API the run lookup reads.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,9 +184,13 @@ jobs:
       # the tree sha of the merge commit this run tested
       contents: read
     steps:
+      # block: the API the tree is read from, and the artifact service.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            results-receiver.actions.githubusercontent.com:443
 
       - uses: ./.github/actions/mark-tree
         with:
@@ -202,9 +210,12 @@ jobs:
       # the mirrored check runs
       checks: write
     steps:
+      # block: the API the checks are read and written through.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
 
       - name: Mirror the PR run's checks onto this commit
         env:
@@ -252,9 +263,25 @@ jobs:
       DEPS_CHANGED: ${{ contains(needs.prepare.outputs.changes, '"deps"') }}
       TERRAFORM_CHANGED: ${{ contains(needs.prepare.outputs.changes, '"terraform"') }}
     steps:
+      # block: the checkout, the API zizmor's online audits read, the cache
+      # service, the pinned tools' release downloads, the npm registry,
+      # rustup's toolchain server, the crates index cargo-deny resolves
+      # against, and the OpenTofu registry, whose providers download from
+      # GitHub's release hosts.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            registry.npmjs.org:443
+            static.rust-lang.org:443
+            index.crates.io:443
+            static.crates.io:443
+            registry.opentofu.org:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -425,9 +452,22 @@ jobs:
     env:
       MEASURE: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
+      # block: the checkout, the API main's coverage artifact is found
+      # through, the cache and artifact service, cargo-llvm-cov's release
+      # download, rustup's toolchain server and the crates index. On a
+      # self-hosted RUNNER_LABEL box the agent is not installed and only logs.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            static.rust-lang.org:443
+            index.crates.io:443
+            static.crates.io:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -587,9 +627,13 @@ jobs:
     permissions:
       pull-requests: write
     steps:
+      # block: the artifact service and the API the comment is written through.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            results-receiver.actions.githubusercontent.com:443
 
       - id: download
         continue-on-error: true
@@ -636,9 +680,18 @@ jobs:
     runs-on: ${{ needs.prepare.outputs.label }}
     timeout-minutes: 20
     steps:
+      # block: the checkout, the cache service, rustup's toolchain server and
+      # the crates index. On a self-hosted RUNNER_LABEL box the agent is not
+      # installed and only logs.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            static.rust-lang.org:443
+            index.crates.io:443
+            static.crates.io:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -681,9 +734,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
+      # block: the dependency graph's API, and the Scorecard API the action
+      # reads for each changed dependency.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            api.github.com:443
+            api.securityscorecards.dev:443
 
       - uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
         with:
@@ -701,9 +759,20 @@ jobs:
     runs-on: ${{ needs.prepare.outputs.label }}
     timeout-minutes: 20
     steps:
+      # block: the checkout, the cache service, cargo-semver-checks' release
+      # download, rustup's toolchain server and the crates index. On a
+      # self-hosted RUNNER_LABEL box the agent is not installed and only logs.
       - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          egress-policy: audit
+          egress-policy: block
+          allowed-endpoints: >
+            github.com:443
+            results-receiver.actions.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            static.rust-lang.org:443
+            index.crates.io:443
+            static.crates.io:443
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
