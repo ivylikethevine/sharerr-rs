@@ -3,8 +3,9 @@
 # root of the tree they scan.
 #
 # An allow list entry pins a path AND the exact value, so a real secret later
-# pasted into the same file still fails. Add one only with a comment saying
-# what the value is.
+# pasted into the same file still fails, and names its rule in `targetRules`:
+# without one, gitleaks 8.30 skips the whole file its `paths` match. Add one
+# only with a comment saying what the value is.
 
 [extend]
 useDefault = true
@@ -35,6 +36,7 @@ regexes = ['''^(?:[$<{%*]|\.{3}|(?i:password|passwd|changeme|example|secret|test
 # fixtures by design (see that file's header).
 [[allowlists]]
 description = "test-only WireGuard keys for the local VPN test stack"
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^docker/wireguard/wg0\.conf$''', '''^docker/compose\.vpn\.yml$''']
 regexes = [
@@ -46,6 +48,7 @@ regexes = [
 # friend key shown on the preview's reveal dialog.
 [[allowlists]]
 description = "invented friend key in the preview command's fixture data"
+targetRules = ["generic-api-key"]
 condition = "AND"
 paths = ['''^crates/sharerr/src/commands/preview\.rs$''']
 regexes = ['''sam-9f2a7c4e1b6d3f80''']
